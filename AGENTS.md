@@ -1,5 +1,13 @@
 # Evidplane / puppis — Agent 工作规则
 
+## 强制提交与信息安全规则
+
+每次任务开始必须完整读取 [RULES.md](RULES.md)，在 commit、amend、历史改写或 push 前重新读取。
+该规则适用于整个仓库及所有 Agent；子目录说明不得放宽要求。
+Author 与 Committer 均须为 `shuming.li <ming.moriarty@gmail.com>`；
+提交前检查实际暂存内容，提交后核验实际 Git 对象，并执行 RULES 中的全部安全检查。
+规则与本仓库身份配置不代替用户授权，不自动授权 commit、push、安装 hook 或修改 CI。
+
 本仓构建个人 Evidence lake + MCP。产品名 Evidplane，仓名 puppis；Python 3.12+。本文件是仓库 Agent 的首要入口，适用于所有目录。
 
 ## 1. 开工顺序
