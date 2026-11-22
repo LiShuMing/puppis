@@ -12,13 +12,17 @@ from urllib.parse import urlparse
 
 from connectors.base import PullRecord
 from connectors.calendar.adapter import records_from_events
+from connectors.local_md.adapter import (
+    LocalMarkdownConfigError,
+    LocalMarkdownConnector,
+)
 from connectors.notion.adapter import (
     NotionConnector,
     default_fixture_path,
     records_from_payload,
 )
 from lake.db import default_db_path
-from lake.ingest import ingest_pull_records
+from lake.ingest import ingest_pull_records, reconcile_source_tombstones
 from lake.query import get, overview, pack, search
 from lake.raw_store import RawStore, open_raw_store
 
@@ -37,6 +41,7 @@ class Service:
 
     def status(self):
         result = overview(db_path=self.db_path)
+        result["local_md"] = LocalMarkdownConnector().health()
         result["notion"] = NotionConnector().health()
         result["storage"] = "local" if isinstance(self.store.root, Path) else "s3"
         result["database"] = self.db_path
@@ -51,13 +56,14 @@ class Service:
     def pack(self, **kwargs):
         return pack(db_path=self.db_path, **kwargs)
 
-    def _ingest(self, records, *, mode, source_id=None):
+    def _ingest(self, records, *, mode, source_id=None, skip_unchanged=False):
         result = ingest_pull_records(
             records,
             raw_store=self.store,
             db_path=self.db_path,
             source_id=source_id,
             config={"mode": mode},
+            skip_unchanged=skip_unchanged,
         )
         return {
             key: result[key] for key in ("upserted", "inserted", "updated", "unchanged")
@@ -132,6 +138,87 @@ class Service:
             for rec in records
         ]
         return self._ingest(records, mode="demo", source_id="demo_notion")
+
+    def sync_local_md(self):
+        connector = LocalMarkdownConnector()
+        health = connector.health()
+        if not health["root_count"]:
+            raise UserError(
+                "请在启动服务的环境配置 EVIDPLANE_MD_ROOTS=/path/to/markdown-dir，然后重启工作台"
+            )
+        try:
+            connector.pull()
+        except LocalMarkdownConfigError as exc:
+            raise UserError(str(exc)) from exc
+
+        errors = connector.last_errors
+        for index, error in enumerate(errors):
+            self.store.write_error(
+                "local_md",
+                f"console_sync_{os.urandom(8).hex()}_{index}",
+                {
+                    "stage": error.get("stage"),
+                    "error": error.get("error"),
+                    "root_alias": error.get("root_alias"),
+                    "rel_path": error.get("rel_path"),
+                },
+            )
+
+        totals = {
+            "upserted": 0,
+            "inserted": 0,
+            "updated": 0,
+            "unchanged": 0,
+            "removed": 0,
+        }
+        root_summaries = []
+        any_accessible = False
+        for root_res in connector.last_root_results:
+            records = root_res["records"]
+            complete = bool(root_res["complete"])
+            if records or complete:
+                any_accessible = True
+            source_id = root_res["source_id"]
+            ingested = (
+                self._ingest(
+                    records,
+                    mode="local_dir",
+                    source_id=source_id,
+                    skip_unchanged=True,
+                )
+                if records
+                else {"upserted": 0, "inserted": 0, "updated": 0, "unchanged": 0}
+            )
+            removed = (
+                reconcile_source_tombstones(
+                    source_id, root_res["active_item_ids"], db_path=self.db_path
+                )
+                if complete
+                else 0
+            )
+            for key in ("upserted", "inserted", "updated", "unchanged"):
+                totals[key] += ingested[key]
+            totals["removed"] += removed
+            root_summaries.append(
+                {
+                    "alias": root_res["alias"],
+                    "source_id": source_id,
+                    "complete": complete,
+                    "inserted": ingested["inserted"],
+                    "updated": ingested["updated"],
+                    "unchanged": ingested["unchanged"],
+                    "removed": removed,
+                    "failed": len(root_res["errors"]),
+                }
+            )
+        if not any_accessible and errors:
+            raise UserError("本地 Markdown 目录不可访问，请检查 EVIDPLANE_MD_ROOTS 路径与读权限")
+        return {
+            **totals,
+            "failed": len(errors),
+            "partial": bool(errors),
+            "roots": root_summaries,
+        }
 
     def sync_notion(self):
         connector = NotionConnector()

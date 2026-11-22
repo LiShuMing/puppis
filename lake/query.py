@@ -1,7 +1,7 @@
-"""Lake read APIs: search / get / pack_work (metadata-first, FTS5)."""
+"""Lake read APIs: search / get / pack_work (metadata-first, BM25 FTS5 + sections)."""
+
 from __future__ import annotations
 
-import re
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -9,6 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from lake.db import connect, default_db_path, init_db
+from lake.search_index import (
+    build_search_predicates,
+    extract_query_terms,
+    make_snippet,
+    score_section,
+    split_markdown_sections,
+    strip_frontmatter,
+)
 
 _CHARS_PER_TOKEN = 4
 _DEFAULT_PACK_DAYS = 7
@@ -50,7 +58,24 @@ def _ensure_db(db_path: str | Path | None = None) -> sqlite3.Connection:
     return conn
 
 
-def _row_to_meta(row: sqlite3.Row) -> dict[str, Any]:
+def _provenance(row: sqlite3.Row) -> dict[str, Any]:
+    cols = set(row.keys())
+    if "provenance_json" in cols and row["provenance_json"]:
+        return json.loads(row["provenance_json"])
+    return {"source": row["provenance"], "human_reviewed": False}
+
+
+def _row_collection(row: sqlite3.Row, prov: dict[str, Any] | None = None) -> str | None:
+    cols = set(row.keys())
+    if "collection" in cols and row["collection"]:
+        return str(row["collection"])
+    p = prov if prov is not None else _provenance(row)
+    col = p.get("collection")
+    return str(col) if isinstance(col, str) and col else None
+
+
+def _row_to_meta(row: sqlite3.Row, *, query: str | None = None) -> dict[str, Any]:
+    prov = _provenance(row)
     return {
         "item_id": row["item_id"],
         "connector_id": row["connector_id"],
@@ -60,21 +85,56 @@ def _row_to_meta(row: sqlite3.Row) -> dict[str, Any]:
         "captured_at": row["captured_at"],
         "trust_level": row["trust_level"],
         "provenance": row["provenance"],
-        "demo": bool(_provenance(row).get("demo", False)),
+        "demo": bool(prov.get("demo", False)),
+        "collection": _row_collection(row, prov),
+        "rel_path": prov.get("rel_path"),
+        "doc_status": prov.get("doc_status"),
+        "snippet": make_snippet(row["body"], query=query),
     }
 
 
-def _provenance(row: sqlite3.Row) -> dict[str, Any]:
-    if "provenance_json" in row.keys() and row["provenance_json"]:
-        return json.loads(row["provenance_json"])
-    return {"source": row["provenance"], "human_reviewed": False}
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _fts_query(q: str) -> str:
-    tokens = [t for t in re.split(r"\s+", q.strip()) if t]
-    if not tokens:
-        return '""'
-    return " AND ".join('"' + t.replace('"', '""') + '"' for t in tokens)
+def _build_filter_clause(
+    *,
+    q: str | None = None,
+    source: str | None = None,
+    since_days: int | None = None,
+    collection: str | None = None,
+) -> tuple[str, list[str], list[Any], bool]:
+    where = ["i.tombstone = 0"]
+    params: list[Any] = []
+    if source:
+        where.append("i.connector_id = ?")
+        params.append(source)
+    if collection:
+        clean_col = collection.strip().strip("/")
+        if clean_col:
+            where.append("(i.collection = ? OR i.collection LIKE ? ESCAPE '\\')")
+            params.extend([clean_col, f"{_escape_like(clean_col)}/%"])
+    cutoff = _since_cutoff(since_days)
+    if cutoff is not None:
+        where.append("julianday(i.captured_at) >= julianday(?)")
+        params.append(cutoff.isoformat())
+
+    table = "items i"
+    uses_fts = False
+    if q and q.strip():
+        fts_query, like_terms = build_search_predicates(q)
+        if fts_query:
+            table = "items_search_fts sf JOIN items i ON i.item_id = sf.item_id"
+            where.append("items_search_fts MATCH ?")
+            params.append(fts_query)
+            uses_fts = True
+        for term in like_terms:
+            esc = _escape_like(term)
+            where.append(
+                "(i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\' OR COALESCE(i.collection, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend([f"%{esc}%", f"%{esc}%", f"%{esc}%"])
+    return table, where, params, uses_fts
 
 
 def search(
@@ -85,43 +145,48 @@ def search(
     *,
     db_path: str | None = None,
     offset: int = 0,
+    collection: str | None = None,
+    sort: str | None = None,
 ) -> dict[str, Any]:
-    """Metadata-first search (FTS5 when q set)."""
+    """Metadata-first search (CJK-bigram + ASCII FTS5 BM25 when q set)."""
     conn = _ensure_db(db_path)
     try:
-        lim = max(1, min(int(limit) if limit is not None else _DEFAULT_SEARCH_LIMIT, 100))
-        cutoff = _since_cutoff(since_days)
+        lim = max(
+            1, min(int(limit) if limit is not None else _DEFAULT_SEARCH_LIMIT, 100)
+        )
+        off = max(0, int(offset))
+        table, where, params, uses_fts = _build_filter_clause(
+            q=q, source=source, since_days=since_days, collection=collection
+        )
+        effective_sort = sort
+        if effective_sort is None:
+            effective_sort = "relevance" if (q and q.strip()) else "recent"
+        if effective_sort not in {"relevance", "recent"}:
+            raise ValueError("sort must be 'relevance' or 'recent'")
 
-        where = ["i.tombstone = 0"]
-        params: list[Any] = []
-        if source:
-            where.append("i.connector_id = ?")
-            params.append(source)
+        if effective_sort == "relevance" and uses_fts:
+            order_by = (
+                "bm25(items_search_fts, 6.0, 2.0, 1.0) ASC, "
+                "julianday(i.captured_at) DESC, i.item_id ASC"
+            )
+        else:
+            order_by = "julianday(i.captured_at) DESC, i.item_id ASC"
 
-        if cutoff is not None:
-            where.append("julianday(i.captured_at) >= julianday(?)")
-            params.append(cutoff.isoformat())
-
-        table = "items i"
-        if q and re.search(r"[\u3400-\u9fff]", q):
-            # unicode61 has no CJK word segmentation. Substring matching keeps
-            # Chinese notes searchable without an extra tokenizer dependency.
-            for term in q.split():
-                term = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                where.append("(i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\')")
-                params.extend([f"%{term}%", f"%{term}%"])
-        elif q and q.strip():
-            table = "items_fts JOIN items i ON i.rowid = items_fts.rowid"
-            where.append("items_fts MATCH ?")
-            params.append(_fts_query(q))
         condition = " AND ".join(where)
-        total = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {condition}", params).fetchone()[0]
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {condition}", params
+        ).fetchone()[0]
         rows = conn.execute(
-            f"SELECT i.* FROM {table} WHERE {condition} ORDER BY julianday(i.captured_at) DESC, i.item_id LIMIT ? OFFSET ?",
-            [*params, lim, max(0, int(offset))],
+            f"SELECT i.* FROM {table} WHERE {condition} ORDER BY {order_by} LIMIT ? OFFSET ?",
+            [*params, lim, off],
         ).fetchall()
-        items = [_row_to_meta(row) for row in rows]
-        return {"items": items, "count": len(items), "total": total, "has_more": max(0, offset) + len(items) < total}
+        items = [_row_to_meta(row, query=q) for row in rows]
+        return {
+            "items": items,
+            "count": len(items),
+            "total": total,
+            "has_more": off + len(items) < total,
+        }
     finally:
         conn.close()
 
@@ -141,6 +206,7 @@ def get(item_id: str, *, db_path: str | None = None) -> dict[str, Any]:
             return {"error": "not_found", "item_id": item_id}
         if row["tombstone"]:
             return {"error": "tombstoned", "item_id": item_id}
+        prov = _provenance(row)
         return {
             "item_id": row["item_id"],
             "connector_id": row["connector_id"],
@@ -152,7 +218,8 @@ def get(item_id: str, *, db_path: str | None = None) -> dict[str, Any]:
             "captured_at": row["captured_at"],
             "ingested_at": row["ingested_at"],
             "trust_level": row["trust_level"],
-            "provenance": _provenance(row),
+            "provenance": prov,
+            "collection": _row_collection(row, prov),
             "valid_from": row["valid_from"],
             "valid_to": row["valid_to"],
             "content_sha256": row["content_sha256"],
@@ -168,7 +235,6 @@ def _trim_to_budget(text: str, budget: int) -> str:
         return ""
     if _estimate_tokens(text) <= budget:
         return text
-    # Ceil estimate uses 4 chars/token; keep a little headroom via byte trim loop.
     max_chars = max(0, budget * _CHARS_PER_TOKEN)
     trimmed = text[:max_chars]
     while trimmed and _estimate_tokens(trimmed) > budget:
@@ -176,93 +242,185 @@ def _trim_to_budget(text: str, budget: int) -> str:
     return trimmed
 
 
+def _select_pack_excerpt(
+    body: str,
+    *,
+    query: str | None,
+    max_chars: int,
+) -> tuple[str, str | None]:
+    """Pick the most relevant Markdown section (or clean lead body) within max_chars."""
+    clean = strip_frontmatter(body or "").strip()
+    if not clean:
+        return "", None
+    sections = split_markdown_sections(clean)
+    terms = extract_query_terms(query)
+    if terms and sections:
+        ranked = sorted(
+            enumerate(sections),
+            key=lambda pair: (-score_section(pair[1], terms), pair[0]),
+        )
+        best_score = score_section(ranked[0][1], terms)
+        if best_score > 0:
+            picked_parts: list[str] = []
+            primary_section = ranked[0][1].get("heading_path") or ranked[0][1].get("heading") or None
+            used_chars = 0
+            for _idx, sec in ranked[:2]:
+                if score_section(sec, terms) <= 0:
+                    break
+                heading = sec.get("heading_path") or sec.get("heading") or ""
+                sec_body = (sec.get("body") or "").strip()
+                piece = f"### {heading}\n{sec_body}" if heading else sec_body
+                if not piece:
+                    continue
+                if used_chars > 0 and used_chars + len(piece) > max_chars:
+                    break
+                if len(piece) > max_chars - used_chars:
+                    allow = max(0, max_chars - used_chars)
+                    if allow < 40 and picked_parts:
+                        break
+                    piece = piece[: max(0, allow - 3)].rstrip() + "..."
+                picked_parts.append(piece)
+                used_chars += len(piece) + 2
+                if used_chars >= max_chars:
+                    break
+            if picked_parts:
+                return "\n\n".join(picked_parts), primary_section
+
+    # No query (or query matched only title/collection): pick first meaningful section/body.
+    if sections:
+        first_section = None
+        for sec in sections:
+            if (sec.get("body") or "").strip():
+                first_section = sec
+                break
+        if first_section is not None:
+            heading = first_section.get("heading_path") or first_section.get("heading") or None
+            text = (first_section.get("body") or "").strip()
+            if heading:
+                text = f"### {heading}\n{text}"
+            if len(text) > max_chars:
+                text = text[: max_chars - 3].rstrip() + "..."
+            return text, heading
+
+    if len(clean) > max_chars:
+        clean = clean[: max_chars - 3].rstrip() + "..."
+    return clean, None
+
+
 def pack_work(
     budget_tokens: int = 3000,
-    since_days: int = 7,
+    since_days: int | None = 7,
     *,
     db_path: str | None = None,
+    q: str | None = None,
+    source: str | None = None,
+    collection: str | None = None,
+    all_time: bool = False,
 ) -> dict[str, Any]:
-    """Assemble recent high-signal items into a work Pack with cites.
+    """Assemble relevant or recent high-signal items into a work Pack with cites.
 
-    Hard contract: token_estimate <= budget_tokens. Items/cites are selected
-    greedily (newest first); the first oversize block may be truncated to fit
-    remaining budget; further items are skipped.
+    Hard contract: token_estimate <= budget_tokens.
     """
     budget = max(1, int(budget_tokens))
-    days = int(since_days)
+    effective_days: int | None = None if all_time else (int(since_days) if since_days is not None else None)
     conn = _ensure_db(db_path)
     try:
-        cutoff = _since_cutoff(days)
+        table, where, params, uses_fts = _build_filter_clause(
+            q=q, source=source, since_days=effective_days, collection=collection
+        )
+        condition = " AND ".join(where)
+        if q and q.strip() and uses_fts:
+            order_by = (
+                "bm25(items_search_fts, 6.0, 2.0, 1.0) ASC, "
+                "julianday(i.captured_at) DESC, i.item_id ASC"
+            )
+            limit = 30
+        else:
+            order_by = "julianday(i.captured_at) DESC, i.item_id ASC"
+            limit = 50
         rows = conn.execute(
-            """
-            SELECT *
-            FROM items
-            WHERE tombstone = 0 AND julianday(captured_at) >= julianday(?)
-            ORDER BY julianday(captured_at) DESC, item_id
-            LIMIT 50
-            """, (cutoff.isoformat(),)
+            f"SELECT i.* FROM {table} WHERE {condition} ORDER BY {order_by} LIMIT ?",
+            [*params, limit],
         ).fetchall()
 
+        cutoff = _since_cutoff(effective_days)
         selected: list[dict[str, Any]] = []
         cites: list[dict[str, Any]] = []
+        window_desc = "all time" if effective_days is None else f"last {effective_days} day(s)"
+        topic_line = f"Topic: {q.strip()}\n" if q and q.strip() else ""
+        scope_parts: list[str] = []
+        if source:
+            scope_parts.append(f"source={source}")
+        if collection:
+            scope_parts.append(f"collection={collection}")
+        scope_line = f"Scope: {' · '.join(scope_parts)}\n" if scope_parts else ""
         header = (
             f"# Evidplane pack(work)\n"
-            f"Window: last {days} day(s) · budget ≤ {budget} tokens\n"
+            f"Window: {window_desc} · budget ≤ {budget} tokens\n"
+            f"{topic_line}{scope_line}"
             f"Generated: {_now().isoformat()}\n\n"
         )
         header = _trim_to_budget(header, budget)
         used = _estimate_tokens(header)
         body_parts = [header]
 
+        per_item_char_cap = 1600 if (q and q.strip()) else 600
         for row in rows:
             if cutoff is not None and _parse_ts(row["captured_at"]) < cutoff:
                 continue
             remain = budget - used
             if remain <= 0:
                 break
+            prov = _provenance(row)
+            col = _row_collection(row, prov)
             title = row["title"] or row["item_id"]
-            excerpt = (row["body"] or "").strip()
-            if len(excerpt) > 600:
-                excerpt = excerpt[:597] + "..."
+            excerpt, matched_section = _select_pack_excerpt(
+                row["body"] or "",
+                query=q,
+                max_chars=per_item_char_cap,
+            )
+            meta_bits = [f"source: `{row['connector_id']}`", f"kind: `{row['kind']}`"]
+            if col:
+                meta_bits.append(f"collection: `{col}`")
+            meta_bits.append(f"at: {row['captured_at']}")
+            loc = row["source_url"] or prov.get("rel_path") or "(none)"
             block = (
                 f"## [{row['item_id']}] {title}\n"
-                f"- source: `{row['connector_id']}` · kind: `{row['kind']}` · "
-                f"at: {row['captured_at']}\n"
-                f"- url: {row['source_url'] or '(none)'}\n\n"
+                f"- {' · '.join(meta_bits)}\n"
+                f"- source_ref: {loc}\n\n"
                 f"{excerpt}\n\n"
             )
             cost = _estimate_tokens(block)
             if cost > remain:
                 if selected:
                     break
-                # First item: truncate to remaining budget (may omit if too tight).
                 block = _trim_to_budget(block, remain)
                 cost = _estimate_tokens(block)
                 if cost == 0 or cost > remain:
                     break
             body_parts.append(block)
             used += cost
-            selected.append(_row_to_meta(row))
-            cites.append(
-                {
-                    "item_id": row["item_id"],
-                    "title": title,
-                    "url": row["source_url"],
-                    "connector_id": row["connector_id"],
-                    "captured_at": row["captured_at"],
-                    "demo": bool(_provenance(row).get("demo", False)),
-                }
-            )
+            selected.append(_row_to_meta(row, query=q))
+            cite: dict[str, Any] = {
+                "item_id": row["item_id"],
+                "title": title,
+                "url": row["source_url"],
+                "connector_id": row["connector_id"],
+                "captured_at": row["captured_at"],
+                "demo": bool(prov.get("demo", False)),
+                "collection": col,
+                "section": matched_section,
+            }
+            cites.append(cite)
 
         text = "".join(body_parts)
         if not selected:
-            empty_note = "_No evidence in window. Seed or sync a connector._\n"
+            empty_note = "_No matching evidence in scope. Sync a source or broaden filters._\n"
             remain = budget - _estimate_tokens(text)
             if remain > 0:
                 text += _trim_to_budget(empty_note, remain)
 
         text = _trim_to_budget(text, budget)
-        # Drop cites whose item_id no longer appears after hard trim.
         if selected:
             kept_ids = {c["item_id"] for c in cites if f"[{c['item_id']}]" in text}
             if len(kept_ids) < len(cites):
@@ -276,7 +434,10 @@ def pack_work(
             "cites": cites,
             "token_estimate": _estimate_tokens(text),
             "budget_tokens": budget,
-            "since_days": days,
+            "since_days": effective_days,
+            "q": q.strip() if q and q.strip() else None,
+            "source": source,
+            "collection": collection,
             "item_count": len(selected),
         }
     finally:
@@ -289,37 +450,69 @@ def pack(
     since_days: int | None = None,
     *,
     db_path: str | None = None,
+    q: str | None = None,
+    source: str | None = None,
+    collection: str | None = None,
+    all_time: bool = False,
 ) -> dict[str, Any]:
-    """Compile a Pack; L0 only supports template='work'."""
+    """Compile a Pack; currently supports template='work'."""
     if template != "work":
         return {
             "error": "unknown_template",
             "template": template,
             "supported": ["work"],
         }
+    days = None if all_time else (int(since_days) if since_days is not None else _DEFAULT_PACK_DAYS)
     return pack_work(
         budget_tokens=int(budget_tokens) if budget_tokens else _DEFAULT_PACK_BUDGET,
-        since_days=int(since_days) if since_days is not None else _DEFAULT_PACK_DAYS,
+        since_days=days,
         db_path=db_path,
+        q=q,
+        source=source,
+        collection=collection,
+        all_time=all_time,
     )
 
 
 def overview(*, db_path: str | None = None) -> dict[str, Any]:
-    """Local library statistics and actual ingested source states."""
+    """Local library statistics, actual ingested source states, and collections."""
     conn = _ensure_db(db_path)
     try:
-        sources = [dict(row) for row in conn.execute(
-            """SELECT s.source_id, s.connector_id, s.status, s.updated_at,
-                      COUNT(i.item_id) AS item_count
-               FROM sources s LEFT JOIN items i ON i.source_id=s.source_id AND i.tombstone=0
-               GROUP BY s.source_id ORDER BY s.updated_at DESC"""
-        )]
+        sources = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT s.source_id, s.connector_id, s.status, s.updated_at,
+                          COUNT(i.item_id) AS item_count
+                   FROM sources s LEFT JOIN items i ON i.source_id=s.source_id AND i.tombstone=0
+                   GROUP BY s.source_id ORDER BY s.updated_at DESC"""
+            )
+        ]
+        collections = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT collection, COUNT(*) AS item_count
+                   FROM items
+                   WHERE tombstone = 0 AND collection IS NOT NULL AND collection != ''
+                   GROUP BY collection
+                   ORDER BY item_count DESC, collection ASC"""
+            )
+        ]
         total, latest = conn.execute(
             "SELECT COUNT(*), MAX(ingested_at) FROM items WHERE tombstone=0"
         ).fetchone()
-        demo = sum(bool(_provenance(row).get("demo")) for row in conn.execute(
-            "SELECT provenance, provenance_json FROM items WHERE tombstone=0"
-        ))
-        return {"total": total, "demo_count": demo, "source_count": len(sources), "last_ingested_at": latest, "sources": sources}
+        demo = sum(
+            bool(_provenance(row).get("demo"))
+            for row in conn.execute(
+                "SELECT provenance, provenance_json FROM items WHERE tombstone=0"
+            )
+        )
+        return {
+            "total": total,
+            "demo_count": demo,
+            "source_count": len(sources),
+            "last_ingested_at": latest,
+            "sources": sources,
+            "collections": collections,
+        }
     finally:
         conn.close()

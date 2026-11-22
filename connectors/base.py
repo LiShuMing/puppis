@@ -27,6 +27,7 @@ class PullRecord:
     )
     valid_from: str | None = None
     valid_to: str | None = None
+    collection: str | None = None
 
 
 @runtime_checkable

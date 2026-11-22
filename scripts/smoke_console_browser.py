@@ -22,11 +22,47 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _seed_disposable_markdown(md_root: Path) -> None:
+    chapter = md_root / "books/compiler/ch01.md"
+    chapter.parent.mkdir(parents=True, exist_ok=True)
+    chapter.write_text(
+        """---
+title: "编译器三段式架构"
+status: "needs-review"
+curated_date: 2026-08-15
+sources:
+  - url: https://example.com/compiler-guide
+---
+
+# 第1章 概览
+
+引言内容。
+
+## 1.1 中间表示与索引优化
+
+核心结论：LLVM IR 解耦前端与后端，支持元数据索引优化。<img src=x onerror=window.__xss=1>
+
+## 1.2 代码生成
+
+后端指令选择与调度。
+""",
+        encoding="utf-8",
+    )
+    note = md_root / "research/iceberg/amt.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(
+        "# Iceberg 元数据树\n\n## 摘要\n\n元数据树等于索引。\n",
+        encoding="utf-8",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="evidplane-browser-") as tmp:
+        md_root = Path(tmp) / "synthetic-kb"
+        _seed_disposable_markdown(md_root)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -35,6 +71,7 @@ def main():
             EVIDPLANE_DB=f"{tmp}/test.db",
             EVIDPLANE_RAW_ROOT=f"{tmp}/raw",
             EVIDPLANE_RAW_BACKEND="local",
+            EVIDPLANE_MD_ROOTS=f"kb={md_root}",
         )
         for name in ("NOTION_TOKEN", "NOTION_DATABASE_ID", "NOTION_PAGE_IDS"):
             env.pop(name, None)
@@ -82,34 +119,50 @@ def main():
                 page.goto(url, wait_until="networkidle")
                 page.get_by_text("从第一条证据开始").wait_for()
                 assert page.locator("#stat-total").inner_text() == "0"
+
+                # 1) Sync local Markdown directory
                 page.locator('nav a[data-view="sources"]').click()
-                page.locator("#note-title").fill("项目进展与下一步")
-                page.locator("#note-text").fill(
-                    "Milestone: 完成本机工作台。下一步：整理项目资料。<img src=x onerror=window.__xss=1>"
-                )
-                page.locator("#note-url").fill("https://example.com/project")
-                page.get_by_role("button", name="保存到证据库").click()
+                page.locator("#sync-local-md").click()
                 page.locator("#view-library").wait_for(state="visible")
-                page.locator("#library-items .evidence-row").wait_for()
-                page.locator("#search-query").fill("项目")
-                page.locator("#search-source").select_option("manual")
+                page.wait_for_function(
+                    "document.getElementById('search-summary').textContent === '共 2 条证据'"
+                )
+
+                # 2) CJK search + collection filter + section TOC detail + inert HTML
+                page.locator("#search-query").fill("索引")
+                page.locator("#search-collection").select_option("books/compiler")
                 page.get_by_role("button", name="搜索", exact=True).click()
                 page.wait_for_function(
                     "document.getElementById('search-summary').textContent === '共 1 条证据'"
                 )
                 page.locator("#library-items .evidence-row").click()
                 page.locator("#detail-dialog").wait_for(state="visible")
-                assert "Milestone" in page.locator(".detail-body").inner_text()
+                page.locator(".detail-toc").wait_for(state="visible")
+                assert "LLVM IR" in page.locator(".detail-body").inner_text()
                 assert page.locator(".detail-body img").count() == 0
                 assert page.evaluate("window.__xss || null") is None
                 page.keyboard.press("Escape")
+
+                # 3) Topic + all-time pack + citation roundtrip
                 page.locator('nav a[data-view="pack"]').click()
+                page.locator("#pack-query").fill("LLVM IR 索引")
                 page.locator("#generate-pack").click()
                 page.locator("#pack-text").wait_for(state="visible")
-                assert "Milestone" in page.locator("#pack-text").inner_text()
-                page.locator(".citation-button").click()
+                assert "LLVM IR" in page.locator("#pack-text").inner_text()
+                page.locator(".citation-button").first.click()
                 page.locator("#detail-dialog").wait_for(state="visible")
                 page.locator("#close-detail").click()
+
+                # 4) Manual note + JSON file + explicit demo
+                page.locator('nav a[data-view="sources"]').click()
+                page.locator('[data-tab="text"]').click()
+                page.locator("#note-title").fill("项目进展与下一步")
+                page.locator("#note-text").fill(
+                    "Milestone: 完成单机工作台。<img src=x onerror=window.__xss=2>"
+                )
+                page.locator("#note-url").fill("https://example.com/project")
+                page.get_by_role("button", name="保存到证据库").click()
+                page.locator("#view-library").wait_for(state="visible")
                 page.locator('nav a[data-view="sources"]').click()
                 page.locator('[data-tab="file"]').click()
                 page.locator("#import-file").set_input_files(
@@ -181,10 +234,11 @@ def main():
                             "result": "BROWSER SMOKE OK",
                             "checks": [
                                 "empty state",
+                                "local markdown sync",
+                                "CJK search + collection filter",
+                                "detail section TOC + inert HTML",
+                                "topic all-time pack + cite roundtrip",
                                 "manual import",
-                                "CJK search + filter",
-                                "detail + inert HTML",
-                                "pack + cite roundtrip",
                                 "file import",
                                 "explicit demo",
                                 "mobile four views",

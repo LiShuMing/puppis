@@ -78,10 +78,18 @@ def create_app(service: Service | None = None):
                     q = args.get("q", "")
                     if len(q) > 500:
                         raise ValueError("搜索内容过长")
+                    collection = args.get("collection") or None
+                    if collection and len(collection) > 300:
+                        raise ValueError("集合名称过长")
+                    sort = args.get("sort") or None
+                    if sort is not None and sort not in {"relevance", "recent"}:
+                        raise ValueError("排序方式无效")
                     result = await run_in_threadpool(
                         service.search,
                         q=q,
                         source=args.get("source") or None,
+                        collection=collection,
+                        sort=sort,
                         since_days=integer(args.get("days"), 30, 1, 3650)
                         if args.get("days")
                         else None,
@@ -98,10 +106,27 @@ def create_app(service: Service | None = None):
                             {"error": "未找到这条证据"}, status_code=404
                         )
                 elif action == "pack":
+                    q = args.get("q") or None
+                    if q and len(q) > 500:
+                        raise ValueError("主题关键词过长")
+                    collection = args.get("collection") or None
+                    if collection and len(collection) > 300:
+                        raise ValueError("集合名称过长")
+                    raw_days = args.get("days")
+                    if raw_days == "all":
+                        all_time = True
+                        since_days = None
+                    else:
+                        all_time = False
+                        since_days = integer(raw_days, 7, 1, 3650)
                     result = await run_in_threadpool(
                         service.pack,
                         budget_tokens=integer(args.get("budget"), 3000, 50, 12000),
-                        since_days=integer(args.get("days"), 7, 1, 3650),
+                        since_days=since_days,
+                        q=q,
+                        source=args.get("source") or None,
+                        collection=collection,
+                        all_time=all_time,
                     )
                 else:
                     return JSONResponse({"error": "接口不存在"}, status_code=404)
@@ -140,6 +165,8 @@ def create_app(service: Service | None = None):
                     result = await run_in_threadpool(service.import_fixture, payload)
                 elif action == "import-demo":
                     result = await run_in_threadpool(service.import_demo)
+                elif action == "sync-local-md":
+                    result = await run_in_threadpool(service.sync_local_md)
                 elif action == "sync-notion":
                     result = await run_in_threadpool(service.sync_notion)
                 else:

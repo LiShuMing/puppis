@@ -7,6 +7,7 @@ from scripts.check_architecture import violations
     ("path", "source"),
     [
         ("connectors/notion/adapter.py", "from connectors.base import PullRecord"),
+        ("connectors/local_md/adapter.py", "from connectors.base import PullRecord"),
         ("connectors/notion/adapter.py", "from . import helper"),
         ("lake/ingest.py", "from connectors.base import PullRecord"),
         ("lake/query.py", "from .db import connect"),
@@ -25,6 +26,7 @@ def test_allowed_edges(path, source):
     [
         ("connectors/notion/adapter.py", "from lake import db"),
         ("connectors/notion/adapter.py", "from ..calendar import CalendarConnector"),
+        ("connectors/local_md/adapter.py", "from lake import ingest"),
         ("connectors/base.py", "import httpx"),
         ("lake/query.py", "import connectors.base"),
         ("lake/query.py", "from serve import mcp_server"),

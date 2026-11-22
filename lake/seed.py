@@ -193,6 +193,7 @@ def seed_fake(db_path: str | Path | None = None, *, force: bool = False) -> dict
             conn.execute("DELETE FROM items")
             conn.execute("DELETE FROM raw_objects")
             conn.execute("DELETE FROM sources")
+            conn.execute("DELETE FROM items_search_fts")
             conn.execute("INSERT INTO items_fts(items_fts) VALUES('rebuild')")
             conn.commit()
 

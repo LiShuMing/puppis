@@ -21,6 +21,7 @@ class Evidence(BaseModel):
     provenance: dict[str, Any] = Field(
         default_factory=lambda: {"source": "platform", "human_reviewed": False}
     )
+    collection: str | None = None
 
 
 ProvenanceSource = Literal["platform", "agent", "export"]

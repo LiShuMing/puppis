@@ -45,6 +45,7 @@ Browser → console.server → console.service → Lake / Connector
 | `Connector.pull(since)` | 同步返回 `list[PullRecord]`；`since` 含边界；非流式；无持久 cursor 编排 |
 | `Connector.health()` | 配置就绪信息，不能含 token；不等同真实 API 连通性 |
 | Notion | httpx REST + fixture；database/page 分页；429/5xx/transport 重试；页面级 `last_errors` |
+| Local Markdown | 只读目录扫描（`EVIDPLANE_MD_ROOTS`）；标准库 frontmatter/H1/集合/日期提取；防 symlink 逃逸；增量跳过与安全 tombstone |
 | Calendar | fixture、本地/URL ICS；Google OAuth/API 尚未实现 |
 | `RawStore.write` | 返回 `(sha256, uri)`；按完整 item_id hash / 内容 hash 分版本；Local 原子发布，S3 条件写，不支持时失败 |
 | `lake.ingest` | 先写整批 raw，再一个 SQLite 事务 upsert；raw 与 DB 没有分布式事务 |
@@ -52,15 +53,15 @@ Browser → console.server → console.service → Lake / Connector
 | `lake.query` | 查询与 pack 的公共入口；内部每次初始化 schema，并非文件级纯只读 |
 | `lake.api` | 为旧调用保留的兼容 re-export，新代码使用 `lake.query` |
 | `serve.mcp_server` | stdio MCP；search/get/pack/list_connectors；列实际入库来源；空库不自动 seed |
-| `console` | 单用户本机工作台；无构建前端，Starlette/Uvicorn HTTP；手动资料/JSON/Notion/显式演示 |
+| `console` | 单用户本机工作台；无构建前端，Starlette/Uvicorn HTTP；本地 Markdown 同步/手动资料/JSON/Notion/显式演示 |
 
-SQLite `sources` 保存来源配置与状态，`raw_objects` 保存 hash/URI，`items` 保存最新派生正文与元数据，`items_fts` 使用 external-content + 触发器同步。`items.item_id` 全局唯一；目前不支持多账号隔离语义。`cursor_json` 与 `tombstone` 有字段但没有完整同步删除流程。
+SQLite `sources` 保存来源配置与状态，`raw_objects` 保存 hash/URI，`items` 保存最新派生正文、目录集合 `collection` 与元数据，`items_fts` 保留历史外部内容表，`items_search_fts` 保存 CJK bigram + ASCII 归一化文本供 BM25 排序检索。`items.item_id` 全局唯一；本地 Markdown 每个配置根目录拥有独立 `source_id` 并支持完整扫描无错时的安全 tombstone，其他源暂无完整同步删除流程。
 
 ## 3. 对外查询与 pack
 
-- `search(q?, source?, since_days?, limit?, offset?)`：返回 metadata、count、total、has_more；英文 FTS 多词 AND，中文参数化子串 AND；默认最多20，夹取1–100；SQL 按 julianday 过滤/排序，不是相关性排序。MCP 保留原参数，分页供 Console 使用。
-- `get(item_id)`：正文、source_url/url、完整 provenance、raw_uri/hash/有效期；不存在/墓碑返回结构化 error。历史未保存的字段为空。
-- `pack(template="work", budget_tokens?, since_days?)`：近 7 天、默认预算 3000、最新优先、items/cites/text；未知模板返回 error。
+- `search(q?, source?, since_days?, limit?, offset?, collection?, sort?)`：返回 metadata（含 `collection`、`snippet`、`rel_path`、`doc_status`）、count、total、has_more；中英混合检索使用 `items_search_fts`（CJK bigram 短语 + ASCII 词法）原生 BM25 排序（默认有词按相关度、无词按时间），单字中文及含标点词（如 `100%`）补参数化子串精确过滤；支持集合前缀过滤；默认最多20，夹取1–100。MCP 保留原参数，分页/集合/排序供 Console 使用。
+- `get(item_id)`：正文、source_url/url、collection、完整 provenance、raw_uri/hash/有效期；不存在/墓碑返回结构化 error。历史未保存的字段为空。
+- `pack(template="work", budget_tokens?, since_days?, q?, source?, collection?, all_time?)`：默认近 7 天/预算 3000（向后兼容）；支持 `all_time=True` 与主题 `q`/集合范围过滤，长 Markdown 按标题切分章节并剥离 frontmatter，优先选取命中章节片段并在 cites 标注 `section`/`collection`；未知模板返回 error。
 - 预算估算为 `ceil(len(text)/4)`。测试的硬上限只针对这个估算值；改为真实 tokenizer 或把 JSON/cites 计入预算需明确新 spec。
 
 兼容性不仅是函数名：参数默认、None/0/负值、error 形状、MCP tool schema、citation 字段和源过滤语义都需纳入变更 spec。现有异常输入行为并不代表已设计好的长期契约。

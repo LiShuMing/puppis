@@ -1,16 +1,25 @@
 """Upsert PullRecord / Evidence into the lake (raw already written or written here)."""
+
 from __future__ import annotations
 
-import json
 import hashlib
-from datetime import datetime, timedelta, timezone
+import json
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+from urllib.parse import unquote, urlparse
 
 from connectors.base import PullRecord
-from lake.db import connect, default_db_path, init_db
+from lake.db import (
+    connect,
+    default_db_path,
+    delete_search_row,
+    init_db,
+    upsert_search_row,
+)
 from lake.models import Evidence
-from lake.raw_store import RawStore, open_raw_store
+from lake.raw_store import RawStore, _serialize_payload, open_raw_store
 
 _SH_TZ = timezone(timedelta(hours=8))
 _DEFAULT_SOURCE_PREFIX = "src"
@@ -34,12 +43,30 @@ def _parse_captured(value: str) -> datetime:
         s = s[:-1] + "+00:00"
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
 def _safe_err_name(item_id: str) -> str:
     return hashlib.sha256(item_id.encode("utf-8")).hexdigest()
+
+
+def _resolve_collection(ev: Evidence) -> str | None:
+    if ev.collection:
+        return ev.collection
+    prov_col = ev.provenance.get("collection")
+    if isinstance(prov_col, str) and prov_col.strip():
+        return prov_col.strip()
+    return None
+
+
+def _local_raw_exists(uri: str | None) -> bool:
+    if not uri:
+        return False
+    parsed = urlparse(uri)
+    if parsed.scheme != "file":
+        return True
+    return Path(unquote(parsed.path)).is_file()
 
 
 def upsert_evidence(
@@ -78,7 +105,12 @@ def upsert_evidence(
                 """,
                 (sid, ev.connector_id, config_json, now_s),
             )
-            raw_id = "raw_" + hashlib.sha256(f"{sid}\0{ev.item_id}\0{ev.content_sha256}".encode()).hexdigest()
+            raw_id = (
+                "raw_"
+                + hashlib.sha256(
+                    f"{sid}\0{ev.item_id}\0{ev.content_sha256}".encode()
+                ).hexdigest()
+            )
             conn.execute(
                 """
                 INSERT OR IGNORE INTO raw_objects
@@ -97,8 +129,13 @@ def upsert_evidence(
             prov = ev.provenance.get("source", "platform")
             if not isinstance(prov, str):
                 prov = "platform"
+            collection = _resolve_collection(ev)
+            prov_json = json.dumps(ev.provenance, ensure_ascii=False)
             prev = conn.execute(
-                "SELECT body, source_url, title, source_id FROM items WHERE item_id = ?",
+                """
+                SELECT body, source_url, title, source_id, tombstone, collection, content_sha256
+                FROM items WHERE item_id = ?
+                """,
                 (ev.item_id,),
             ).fetchone()
             if prev is not None and prev["source_id"] != sid:
@@ -108,8 +145,8 @@ def upsert_evidence(
                 INSERT INTO items
                   (item_id, source_id, connector_id, kind, title, body, source_url,
                    captured_at, ingested_at, trust_level, provenance, tombstone,
-                   provenance_json, valid_from, valid_to, content_sha256, raw_uri)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                   provenance_json, valid_from, valid_to, content_sha256, raw_uri, collection)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(item_id) DO UPDATE SET
                   source_id=excluded.source_id,
                   connector_id=excluded.connector_id,
@@ -126,6 +163,7 @@ def upsert_evidence(
                   valid_to=excluded.valid_to,
                   content_sha256=excluded.content_sha256,
                   raw_uri=excluded.raw_uri,
+                  collection=excluded.collection,
                   tombstone=0
                 """,
                 (
@@ -138,23 +176,30 @@ def upsert_evidence(
                     ev.url,
                     ev.captured_at,
                     now_s,
-                    0.5 if prov == "agent" and ev.provenance.get("human_reviewed") is not True else 1.0,
+                    0.5
+                    if prov == "agent" and ev.provenance.get("human_reviewed") is not True
+                    else 1.0,
                     prov,
-                    json.dumps(ev.provenance, ensure_ascii=False),
+                    prov_json,
                     ev.valid_from,
                     ev.valid_to,
                     ev.content_sha256,
                     ev.raw_uri,
+                    collection,
                 ),
             )
+            upsert_search_row(conn, ev.item_id, ev.title, collection, ev.text or "")
             upserted += 1
             by_connector[ev.connector_id] = by_connector.get(ev.connector_id, 0) + 1
             if prev is None:
                 inserted += 1
             elif (
-                (prev["body"] or "") == (ev.text or "")
+                prev["tombstone"] == 0
+                and (prev["body"] or "") == (ev.text or "")
                 and (prev["source_url"] or None) == (ev.url or None)
                 and (prev["title"] or None) == (ev.title or None)
+                and (prev["collection"] or None) == collection
+                and (prev["content_sha256"] or None) == ev.content_sha256
             ):
                 unchanged += 1
             else:
@@ -172,6 +217,44 @@ def upsert_evidence(
         conn.close()
 
 
+def reconcile_source_tombstones(
+    source_id: str,
+    active_item_ids: set[str],
+    *,
+    db_path: str | Path | None = None,
+) -> int:
+    """Tombstone active items of source_id missing from a complete scan.
+
+    Historical raw_objects are preserved; only items.tombstone and search index
+    are updated.
+    """
+    path = Path(db_path) if db_path else default_db_path()
+    conn = connect(path)
+    init_db(conn)
+    now_s = _now().isoformat()
+    try:
+        rows = conn.execute(
+            "SELECT item_id FROM items WHERE source_id = ? AND tombstone = 0",
+            (source_id,),
+        ).fetchall()
+        to_remove = [row["item_id"] for row in rows if row["item_id"] not in active_item_ids]
+        for item_id in to_remove:
+            conn.execute(
+                "UPDATE items SET tombstone = 1, ingested_at = ? WHERE item_id = ?",
+                (now_s, item_id),
+            )
+            delete_search_row(conn, item_id)
+        if to_remove:
+            conn.execute(
+                "UPDATE sources SET updated_at = ? WHERE source_id = ?",
+                (now_s, source_id),
+            )
+        conn.commit()
+        return len(to_remove)
+    finally:
+        conn.close()
+
+
 def ingest_pull_records(
     records: Iterable[PullRecord],
     *,
@@ -179,16 +262,78 @@ def ingest_pull_records(
     source_id: str | None = None,
     db_path: str | Path | None = None,
     config: dict[str, Any] | None = None,
+    skip_unchanged: bool = False,
 ) -> dict[str, Any]:
     """Write raw objects then upsert Evidence derived from PullRecords.
 
     Raw write failures are recorded under sources/<connector>/errors/ then raised
-    as IngestError (never silent drop).
+    as IngestError (never silent drop). When ``skip_unchanged=True``, active
+    items whose serialized payload SHA-256 and metadata match the DB are skipped
+    without rewriting raw objects.
     """
     store = raw_store or open_raw_store()
+    path = Path(db_path) if db_path else default_db_path()
+    existing_by_id: dict[str, dict[str, Any]] = {}
+    if skip_unchanged:
+        conn = connect(path)
+        init_db(conn)
+        try:
+            if source_id:
+                rows = conn.execute(
+                    """
+                    SELECT item_id, source_id, title, body, source_url, collection,
+                           content_sha256, raw_uri, provenance_json, captured_at, tombstone
+                    FROM items WHERE source_id = ? AND tombstone = 0
+                    """,
+                    (source_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT item_id, source_id, title, body, source_url, collection,
+                           content_sha256, raw_uri, provenance_json, captured_at, tombstone
+                    FROM items WHERE tombstone = 0
+                    """
+                ).fetchall()
+            existing_by_id = {row["item_id"]: dict(row) for row in rows}
+        finally:
+            conn.close()
+
     evidence: list[Evidence] = []
     raw_uris: list[str] = []
+    skipped_unchanged = 0
+    skipped_by_connector: dict[str, int] = {}
     for rec in records:
+        sid = source_id or f"{_DEFAULT_SOURCE_PREFIX}_{rec.connector_id}"
+        collection = rec.collection or (
+            rec.provenance.get("collection")
+            if isinstance(rec.provenance.get("collection"), str)
+            else None
+        )
+        if skip_unchanged and rec.item_id in existing_by_id:
+            prev = existing_by_id[rec.item_id]
+            sha_candidate = hashlib.sha256(_serialize_payload(rec.raw)).hexdigest()
+            prov_json = json.dumps(rec.provenance, ensure_ascii=False)
+            if (
+                prev["source_id"] == sid
+                and prev["tombstone"] == 0
+                and prev["content_sha256"] == sha_candidate
+                and (prev["title"] or None) == (rec.title or None)
+                and (prev["body"] or "") == (rec.text or "")
+                and (prev["source_url"] or None) == (rec.url or None)
+                and (prev["collection"] or None) == collection
+                and (prev["provenance_json"] or "") == prov_json
+                and (prev["captured_at"] or "") == rec.captured_at
+                and _local_raw_exists(prev["raw_uri"])
+            ):
+                skipped_unchanged += 1
+                skipped_by_connector[rec.connector_id] = (
+                    skipped_by_connector.get(rec.connector_id, 0) + 1
+                )
+                if prev["raw_uri"]:
+                    raw_uris.append(prev["raw_uri"])
+                continue
+
         when = _parse_captured(rec.captured_at)
         try:
             sha, uri = store.write(rec.connector_id, rec.item_id, rec.raw, when=when)
@@ -209,7 +354,7 @@ def ingest_pull_records(
                     err_payload,
                     when=when,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 — secondary error logging must not mask raw write failure
                 err_uri = None
             raise IngestError(
                 f"raw write failed for {rec.item_id}: {type(exc).__name__}: {exc}",
@@ -230,15 +375,21 @@ def ingest_pull_records(
                 raw_uri=uri,
                 text=rec.text,
                 provenance=rec.provenance,
+                collection=collection,
             )
         )
     cfg = json.dumps(config or {"mode": "pull"}, ensure_ascii=False)
     result = upsert_evidence(
         evidence,
         source_id=source_id,
-        db_path=db_path,
+        db_path=path,
         config_json=cfg,
     )
+    if skipped_unchanged:
+        result["unchanged"] += skipped_unchanged
+        result["upserted"] += skipped_unchanged
+        for cid, count in skipped_by_connector.items():
+            result["by_connector"][cid] = result["by_connector"].get(cid, 0) + count
     result["raw_root"] = str(store.root)
     result["raw_uris"] = raw_uris
     return result

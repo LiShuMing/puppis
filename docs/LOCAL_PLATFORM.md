@@ -27,10 +27,25 @@ python3 -m venv .venv
 
 ## 使用顺序
 
-1. 在“数据接入”写入标题、正文和可选来源链接，保存后进入证据库；也可选择“导入演示资料”体验明确标记的示例。
-2. 在“证据库”搜索、按来源/时间筛选，打开详情和外部来源。中文支持子串检索，英文使用 FTS 多词 AND；不使用向量/LLM。
-3. 在“上下文工作台”设置天数和预算，生成 work 包、打开引用、复制正文。token 数按字符估算，不是模型实际 tokenizer 计费量。
-4. 使用 MCP 调用相同资料库的 search/get/pack。
+1. 在“数据接入”同步本地 Markdown 目录（配置 `EVIDPLANE_MD_ROOTS`），或写入标题、正文和可选来源链接；也可选择“导入演示资料”体验明确标记的示例。
+2. 在“证据库”进行中英混合全文搜索（默认按 BM25 相关度排序，可切按时间最新）、按来源/目录集合/时间筛选，查看命中摘录、长文章节目录与外部来源。不使用向量/LLM。
+3. 在“上下文工作台”输入主题关键词、集合范围、时间（默认全部时间）和预算，按章节抽取并生成 work 包、打开引用、复制正文。token 数按字符估算，不是模型实际 tokenizer 计费量。
+4. 需要时再将 MCP 指向同一资料库复用 search/get/pack。
+
+## 接入本地 Markdown 目录（单机推荐）
+
+在启动服务的 shell 中通过服务端环境变量配置只读目录（多目录用 `:` 分隔，支持 `别名=/path`）：
+
+```bash
+export EVIDPLANE_MD_ROOTS="notes=/path/to/your-markdown-dir"
+.venv/bin/python scripts/workspace.py stop
+.venv/bin/python scripts/workspace.py start
+```
+
+打开工作台「数据接入 → 本地 Markdown」点击「同步本地目录」即可增量入库（也可运行 CLI：`.venv/bin/python scripts/ingest_local_md.py --smoke-pack`）。规则：
+- 自动跳过 `.git`/`.venv`/隐藏目录与 `node_modules`，拦截指向根目录外的 symlink，单文件默认上限 `2 MiB`（可用 `EVIDPLANE_MD_MAX_FILE_BYTES` 调整）；
+- 提取 YAML frontmatter（标题、日期、外部 URL 与 `needs-review` 审阅边界）并按子目录生成 `collection`；
+- 二次同步对未变更文件自动跳过；完整扫描无错时，已删除文件标记 `tombstone=1`（历史 raw 保留），目录不可访问时不误删已有证据。
 
 文件导入接受 `{ "pages": [...] }`（Notion 原始 page + blocks）或 `{ "events": [...] }`（日历事件）。每条需稳定 id，最多100条、2MB；文件来源标记为 export，并与 live ID 分隔，避免覆盖真实平台记录。相同手动资料和相同文件内容会去重。UI 暂无删除和编辑历史资料功能。
 
