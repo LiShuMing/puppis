@@ -8,12 +8,14 @@
 | [0002](0002-raw-versioning.md) | Raw 版本完整性 | done | 作为获准本机平台的前置修复 |
 | [0003](0003-local-product-platform.md) | 本机产品平台 | done | 负责人确认后建设；本机已运行 |
 | [0004](0004-evidence-intelligence-roadmap.md) | 证据智能平台技术路线 | draft | 已完成设计；新增架构与阶段实施待确认 |
+| [0005](0005-local-markdown-web-mvp.md) | 本地 Markdown 接入与单机 Web 闭环 | done | 最快单机生产落地：本地 Markdown、中英 BM25 检索与主题 Pack、Web 闭环 |
+| [0006](0006-segments-and-sync-observability.md) | 章节派生切片与同步可观测性 | draft | 吸收 Pixeltable 派生切片与行级错误实践：SQLite segments/行号定位、sync_runs/sync_errors |
 
 状态：`draft → approved → implementing → done`；`superseded` 必须链接替代 spec。`done` 只表示该次验收已完成，不能覆盖全项目遗留问题。
 
 后续建议顺序（不是开工授权）：
 
-总体设计见 [技术路线](../TECHNICAL_ROADMAP.md)，以 SPEC-0004 的 S0 + S1 为下一项实施候选。下列问题继续保留，并纳入阶段验收。
+按单机 Web 优先落地策略，[SPEC-0005](0005-local-markdown-web-mvp.md) 已交付，下一项实施候选为 [SPEC-0006](0006-segments-and-sync-observability.md)（章节派生切片与同步可观测性）；[SPEC-0004](0004-evidence-intelligence-roadmap.md)（[技术路线](../TECHNICAL_ROADMAP.md)）中的向量/LLM/Agent 阶段暂缓，待 Web 单机日用与 MCP 闭环验证后再按真实需求裁剪推进。下列历史评审遗留项继续保留：
 
 1. R2：raw envelope + raw-only replay/export，先确认恢复契约；当前已有 DB+raw 备份恢复。
 2. R4：增量 cursor、删除同步、Calendar 错误契约，以及真实 Notion/OSS 联调。
