@@ -10,6 +10,10 @@
 | [0004](0004-evidence-intelligence-roadmap.md) | 证据智能平台技术路线 | draft | 已完成设计；新增架构与阶段实施待确认 |
 | [0005](0005-local-markdown-web-mvp.md) | 本地 Markdown 接入与单机 Web 闭环 | done | 最快单机生产落地：本地 Markdown、中英 BM25 检索与主题 Pack、Web 闭环 |
 | [0006](0006-segments-and-sync-observability.md) | 章节派生切片与同步可观测性 | draft | 吸收 Pixeltable 派生切片与行级错误实践：SQLite segments/行号定位、sync_runs/sync_errors |
+| [0007](0007-console-reading-workflow.md) | 工作台检索与阅读体验 | done | 界面重设、本机文档端到端验证 |
+| [0008](0008-l0-fixture-clock.md) | L0 离线样本查询时钟 | done | 固定历史 fixture 的最近 30 天查询验收 |
+| [0009](0009-console-reading-layout.md) | 工作台版式与正文排版 | done | 四页导航、按需筛选及 Markdown 阅读 |
+| [0010](0010-mobile-review-and-sources.md) | 手机阅读回查与资料目录配置 | done | 移动操作复核、配置文件及增量接入 |
 
 状态：`draft → approved → implementing → done`；`superseded` 必须链接替代 spec。`done` 只表示该次验收已完成，不能覆盖全项目遗留问题。
 
@@ -19,7 +23,7 @@
 
 1. R2：raw envelope + raw-only replay/export，先确认恢复契约；当前已有 DB+raw 备份恢复。
 2. R4：增量 cursor、删除同步、Calendar 错误契约，以及真实 Notion/OSS 联调。
-3. R8：固定测试时钟、扩充真实工作检索集与全仓 lint 整理。
+3. R8：离线 L0 历史样本时钟已在 SPEC-0008 固定；剩余检索集与全仓 lint 整理。
 4. 中文检索规模化性能、pack 信任/信号排序，有代表性评测后再扩展。
 
 问题编号见 [整体评审](../reviews/2026-10-28-project-review.md)。每项实施前建立对应 spec；不要因为进入此列表就视为已批准。

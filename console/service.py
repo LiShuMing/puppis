@@ -41,7 +41,13 @@ class Service:
 
     def status(self):
         result = overview(db_path=self.db_path)
-        result["local_md"] = LocalMarkdownConnector().health()
+        try:
+            result["local_md"] = LocalMarkdownConnector().health()
+        except LocalMarkdownConfigError as exc:
+            result["local_md"] = {
+                "ok": False, "partial_ready": False, "root_count": 0,
+                "roots": [], "config_error": str(exc),
+            }
         result["notion"] = NotionConnector().health()
         result["storage"] = "local" if isinstance(self.store.root, Path) else "s3"
         result["database"] = self.db_path
@@ -140,11 +146,14 @@ class Service:
         return self._ingest(records, mode="demo", source_id="demo_notion")
 
     def sync_local_md(self):
-        connector = LocalMarkdownConnector()
+        try:
+            connector = LocalMarkdownConnector()
+        except LocalMarkdownConfigError as exc:
+            raise UserError(str(exc)) from exc
         health = connector.health()
         if not health["root_count"]:
             raise UserError(
-                "请在启动服务的环境配置 EVIDPLANE_MD_ROOTS=/path/to/markdown-dir，然后重启工作台"
+                "请在「添加目录」配置 EVIDPLANE_MD_ROOTS_FILE 或 EVIDPLANE_MD_ROOTS，再同步本地目录"
             )
         try:
             connector.pull()
@@ -212,7 +221,7 @@ class Service:
                 }
             )
         if not any_accessible and errors:
-            raise UserError("本地 Markdown 目录不可访问，请检查 EVIDPLANE_MD_ROOTS 路径与读权限")
+            raise UserError("本地 Markdown 目录不可访问，请检查目录路径与读权限")
         return {
             **totals,
             "failed": len(errors),

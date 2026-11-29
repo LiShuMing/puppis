@@ -45,7 +45,7 @@ Browser → console.server → console.service → Lake / Connector
 | `Connector.pull(since)` | 同步返回 `list[PullRecord]`；`since` 含边界；非流式；无持久 cursor 编排 |
 | `Connector.health()` | 配置就绪信息，不能含 token；不等同真实 API 连通性 |
 | Notion | httpx REST + fixture；database/page 分页；429/5xx/transport 重试；页面级 `last_errors` |
-| Local Markdown | 只读目录扫描（`EVIDPLANE_MD_ROOTS`）；标准库 frontmatter/H1/集合/日期提取；防 symlink 逃逸；增量跳过与安全 tombstone |
+| Local Markdown | 只读目录扫描（`EVIDPLANE_MD_ROOTS` 或 `EVIDPLANE_MD_ROOTS_FILE` 清单）；标准库 frontmatter/H1/集合/日期提取；防 symlink 逃逸；增量跳过与安全 tombstone |
 | Calendar | fixture、本地/URL ICS；Google OAuth/API 尚未实现 |
 | `RawStore.write` | 返回 `(sha256, uri)`；按完整 item_id hash / 内容 hash 分版本；Local 原子发布，S3 条件写，不支持时失败 |
 | `lake.ingest` | 先写整批 raw，再一个 SQLite 事务 upsert；raw 与 DB 没有分布式事务 |

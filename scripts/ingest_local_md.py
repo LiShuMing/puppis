@@ -49,7 +49,7 @@ def main() -> int:
         "--root",
         action="append",
         default=None,
-        help="Local Markdown directory (repeatable; defaults to EVIDPLANE_MD_ROOTS)",
+        help="Local Markdown directory (repeatable; overrides EVIDPLANE_MD_ROOTS and EVIDPLANE_MD_ROOTS_FILE)",
     )
     parser.add_argument("--since", default=None, help="ISO timestamp or Nd (e.g. 30d)")
     parser.add_argument("--db", default=None, help="SQLite path")
@@ -62,12 +62,11 @@ def main() -> int:
     parser.add_argument("--query", default=None, help="Optional topic query for --smoke-pack")
     args = parser.parse_args()
 
-    connector = LocalMarkdownConnector(roots=args.root)
-    health = connector.health()
-    print("=== health ===")
-    print(json.dumps(health, ensure_ascii=False, indent=2))
-
     try:
+        connector = LocalMarkdownConnector(roots=args.root)
+        health = connector.health()
+        print("=== health ===")
+        print(json.dumps(health, ensure_ascii=False, indent=2))
         connector.pull(since=_parse_since(args.since))
     except LocalMarkdownConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)

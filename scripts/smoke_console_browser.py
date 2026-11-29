@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from urllib.request import urlopen
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +45,26 @@ sources:
 ## 1.2 代码生成
 
 后端指令选择与调度。
+
+> 寄存器分配
+
+- **选择**指令
+- 生成 `IR`，参见[笔记](../note.md)
+
+| 阶段 | 作者 | 审阅状态 | 结果 |
+| --- | --- | --- | --- |
+| 前端 | 编译器小组 | 已审阅 | 语法树 |
+
+````text
+## 围栏中的标题
+```
+````
+
+~~~
+compiler_stage_compiler_stage_compiler_stage_compiler_stage_compiler_stage_compiler_stage_compiler_stage_compiler_stage_
+~~~
+
+![图片](https://example.com/remote.png)
 """,
         encoding="utf-8",
     )
@@ -66,12 +86,15 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        sources_file = Path(tmp) / "markdown-roots.conf"
+        sources_file.write_text(f"kb={md_root}\n", encoding="utf-8")
         env = os.environ.copy()
+        env.pop("EVIDPLANE_MD_ROOTS", None)
         env.update(
             EVIDPLANE_DB=f"{tmp}/test.db",
             EVIDPLANE_RAW_ROOT=f"{tmp}/raw",
             EVIDPLANE_RAW_BACKEND="local",
-            EVIDPLANE_MD_ROOTS=f"kb={md_root}",
+            EVIDPLANE_MD_ROOTS_FILE=str(sources_file),
         )
         for name in ("NOTION_TOKEN", "NOTION_DATABASE_ID", "NOTION_PAGE_IDS"):
             env.pop(name, None)
@@ -122,36 +145,104 @@ def main():
 
                 # 1) Sync local Markdown directory
                 page.locator('nav a[data-view="sources"]').click()
+                page.locator("#local-md-setup summary").click()
+                with page.expect_download() as download:
+                    page.get_by_role("link", name="下载示例配置文件").click()
+                assert download.value.suggested_filename == "markdown-roots.conf"
+                assert "notes=/path/to/notes" in download.value.path().read_text()
+                extra_root = Path(tmp) / "research notes"
+                extra_root.mkdir()
+                sources_file.write_text(f"kb={md_root}\nresearch={extra_root}\n")
+                page.get_by_role("button", name="刷新目录").click()
+                expect(page.locator("#local-md-roots")).to_contain_text("research")
+                expect(page.locator("#local-md-state")).to_contain_text("2 个目录")
                 page.locator("#sync-local-md").click()
                 page.locator("#view-library").wait_for(state="visible")
-                page.wait_for_function(
-                    "document.getElementById('search-summary').textContent === '共 2 条证据'"
-                )
+                expect(page.locator("#search-summary")).to_have_text("共 2 条证据")
 
                 # 2) CJK search + collection filter + section TOC detail + inert HTML
                 page.locator("#search-query").fill("索引")
+                options = page.locator("#search-form summary")
+                expect(page.locator("#search-collection")).to_be_hidden()
+                options.click()
                 page.locator("#search-collection").select_option("books/compiler")
+                options.click()
+                expect(options).to_contain_text("books/compiler")
                 page.get_by_role("button", name="搜索", exact=True).click()
-                page.wait_for_function(
-                    "document.getElementById('search-summary').textContent === '共 1 条证据'"
-                )
+                expect(page.locator("#search-summary")).to_have_text("共 1 条证据")
                 page.locator("#library-items .evidence-row").click()
                 page.locator("#detail-dialog").wait_for(state="visible")
                 page.locator(".detail-toc").wait_for(state="visible")
                 assert "LLVM IR" in page.locator(".detail-body").inner_text()
                 assert page.locator(".detail-body img").count() == 0
+                body = page.locator(".detail-body")
+                expect(body.locator("tbody td").last).to_have_text("语法树")
+                expect(body.locator("li strong")).to_have_text("选择")
+                expect(body.locator("li code:visible")).to_have_text("IR")
+                expect(body.locator("blockquote")).to_have_text("寄存器分配")
+                expect(body.locator("pre code").first).to_have_text("## 围栏中的标题\n```")
+                path_button = body.get_by_role("button", name="笔记，查看引用路径")
+                expect(body.locator(".link-path")).to_be_hidden()
+                path_button.click()
+                expect(body.locator(".link-path")).to_have_text("../note.md")
+                path_button.click()
+                expect(page.locator(".toc-link")).to_have_count(3)
+                page.set_viewport_size({"width": 390, "height": 844})
+                assert body.locator("pre").last.evaluate("el => el.scrollWidth > el.clientWidth")
+                assert page.locator("#detail-dialog").evaluate(
+                    "el => el.scrollWidth <= el.clientWidth"
+                )
+                table = body.locator(".table-scroll")
+                expect(body.locator(".table-hint")).to_be_visible()
+                assert table.evaluate("el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft > 0 }")
+                dialog = page.locator("#detail-dialog")
+                dialog.evaluate("el => el.scrollTop = el.scrollHeight")
+                toc = dialog.locator(".detail-toc summary")
+                expect(toc).to_be_in_viewport()
+                toc.click()
+                dialog.get_by_role("button", name="1.2 代码生成").click()
+                expect(body.get_by_role("heading", name="1.2 代码生成")).to_be_in_viewport()
+                page.set_viewport_size({"width": 1440, "height": 1050})
                 assert page.evaluate("window.__xss || null") is None
                 page.keyboard.press("Escape")
 
                 # 3) Topic + all-time pack + citation roundtrip
-                page.locator('nav a[data-view="pack"]').click()
-                page.locator("#pack-query").fill("LLVM IR 索引")
-                page.locator("#generate-pack").click()
+                with page.expect_response(lambda r: "/api/pack?" in r.url) as response:
+                    page.locator("#use-search-pack").click()
+                expect(page.locator("#pack-query")).to_have_value("索引")
+                expect(page.locator("#pack-collection")).to_have_value("books/compiler")
+                expect(page.locator("#pack-days")).to_have_value("all")
                 page.locator("#pack-text").wait_for(state="visible")
                 assert "LLVM IR" in page.locator("#pack-text").inner_text()
+                expect(page.locator("#pack-range")).to_contain_text("books/compiler")
+                page.locator("#pack-original summary").click()
+                original = page.locator("#pack-original pre").text_content()
+                assert original == response.value.json()["text"]
+                page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+                page.locator("#copy-pack").click()
+                assert page.evaluate("navigator.clipboard.readText()") == original
+                page.locator("#pack-original summary").click()
                 page.locator(".citation-button").first.click()
                 page.locator("#detail-dialog").wait_for(state="visible")
+                expect(page.locator(".cited-section")).to_contain_text("LLVM IR")
+                expect(page.get_by_role("link", name="外部参考")).to_have_attribute(
+                    "href", "https://example.com/compiler-guide"
+                )
+                expect(page.locator("#close-detail")).to_have_text("返回 Pack")
+                page.go_back()
+                expect(page.locator("#detail-dialog")).to_be_hidden()
+                expect(page.locator(".citation-button").first).to_be_focused()
+                expect(page.locator("#pack-query")).to_have_value("索引")
+                page.go_forward()
+                expect(page.locator(".cited-section")).to_contain_text("LLVM IR")
                 page.locator("#close-detail").click()
+                expect(page.locator(".citation-button").first).to_be_focused()
+
+                # The standalone Pack form remains editable after transfer.
+                page.locator("#pack-query").fill("LLVM IR 索引")
+                page.locator("#generate-pack").click()
+                expect(page.locator("#pack-meta")).to_contain_text("LLVM IR 索引")
+                expect(page.locator("#pack-text")).to_contain_text("LLVM IR")
 
                 # 4) Manual note + JSON file + explicit demo
                 page.locator('nav a[data-view="sources"]').click()
@@ -196,6 +287,22 @@ def main():
                         path=str(args.screenshots / "console-mobile.png"),
                         full_page=True,
                     )
+                for index in range(32):
+                    (md_root / f"paging-{index}.md").write_text(
+                        f"# Paging {index:02d}\n\nPagingFixture", encoding="utf-8"
+                    )
+                page.locator('[data-tab="local-md"]').click()
+                page.locator("#sync-local-md").click()
+                page.locator("#view-library").wait_for(state="visible")
+                page.locator('nav a[data-view="overview"]').click()
+                page.locator("#home-query").fill("PagingFixture")
+                page.locator("#home-search").get_by_role("button").click()
+                expect(page.locator("#page-label")).to_have_text("1–30 / 32")
+                page.locator("#next-page").click()
+                expect(page.locator("#page-label")).to_have_text("31–32 / 32")
+                expect(page.locator("#library-items .evidence-row")).to_have_count(2)
+                page.locator("#prev-page").click()
+                expect(page.locator("#page-label")).to_have_text("1–30 / 32")
                 assert not errors, errors
                 assert not external, external
                 saved_total = page.request.get(url + "/api/status").json()["total"]
@@ -242,6 +349,7 @@ def main():
                                 "file import",
                                 "explicit demo",
                                 "mobile four views",
+                                "overview search and paged results",
                                 "no external requests",
                                 "no JS errors",
                                 "process restart preserves evidence",

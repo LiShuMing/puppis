@@ -1,6 +1,15 @@
-# Connector 环境变量（Notion + Calendar）
+# Connector 环境变量
 
 密钥与 token **只进环境 / secret 管理，不上仓、不写日志、不进 health 返回值**。
+
+## 本地 Markdown
+
+| 变量 | 用途 |
+|---|---|
+| `EVIDPLANE_MD_ROOTS_FILE` | 本机 UTF-8 配置文件路径。每行填写一个 `别名=绝对目录路径`。刷新或同步时重读。 |
+| `EVIDPLANE_MD_ROOTS` | 直接指定目录，非空时优先于文件。 |
+
+示例和启动命令见[本机目录接入](LOCAL_PLATFORM.md#接入本地-markdown-目录单机推荐)。
 
 ## 共用（Lake raw）
 

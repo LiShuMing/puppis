@@ -28,19 +28,31 @@ python3 -m venv .venv
 ## 使用顺序
 
 1. 在“数据接入”同步本地 Markdown 目录（配置 `EVIDPLANE_MD_ROOTS`），或写入标题、正文和可选来源链接；也可选择“导入演示资料”体验明确标记的示例。
-2. 在“证据库”进行中英混合全文搜索（默认按 BM25 相关度排序，可切按时间最新）、按来源/目录集合/时间筛选，查看命中摘录、长文章节目录与外部来源。不使用向量/LLM。
-3. 在“上下文工作台”输入主题关键词、集合范围、时间（默认全部时间）和预算，按章节抽取并生成 work 包、打开引用、复制正文。token 数按字符估算，不是模型实际 tokenizer 计费量。
+2. 从概览搜索关键词或点选资料集合，进入证据库。展开「筛选与排序」可按来源、集合和时间缩小范围。点击结果阅读正文、查看笔记路径和审核状态。正文中的相对链接可点开查看路径。
+3. 点击「用此范围生成 Pack」即可沿用搜索条件；也可到上下文工作台输入主题，在「范围与预算」调整条件。点击摘录标题回到当前笔记，对应章节能唯一匹配时会直接定位。长文可从顶部「目录」换章节，点击「返回 Pack」或浏览器后退可接着读原来的摘录。「Markdown 原文」可展开查看，点击「复制正文」复制完整 Pack。预算按字符估算。
 4. 需要时再将 MCP 指向同一资料库复用 search/get/pack。
 
 ## 接入本地 Markdown 目录（单机推荐）
 
-在启动服务的 shell 中通过服务端环境变量配置只读目录（多目录用 `:` 分隔，支持 `别名=/path`）：
+打开工作台的「数据接入 → 本地 Markdown → 添加目录」可下载示例。将它保存为本机的 `markdown-roots.conf`。每行写一个英文别名和目录绝对路径，支持空格、空行与整行 `#` 注释。例如：
+
+```text
+notes=/path/to/notes
+papers=/path/to/Research Papers
+```
+
+首次使用时，在启动工作台的终端执行以下命令。请把示例配置文件路径替换为自己的路径：
 
 ```bash
-export EVIDPLANE_MD_ROOTS="notes=/path/to/your-markdown-dir"
+unset EVIDPLANE_MD_ROOTS
+export EVIDPLANE_MD_ROOTS_FILE="/path/to/markdown-roots.conf"
 .venv/bin/python scripts/workspace.py stop
 .venv/bin/python scripts/workspace.py start
 ```
+
+此后在同一文件追加一行，点击「刷新目录」检查可读性，再点「同步本地目录」。文件每次刷新与同步都会重读。为同一资料保留原来的别名与路径，可沿用已有引用。配置有误时可以按提示修正并刷新。工作台往后从新终端启动时也需设置文件变量，可把上面的 export 放进自己的 shell 启动配置。
+
+既有 `EVIDPLANE_MD_ROOTS="notes=/path/to/notes:papers=/path/to/papers"` 继续生效；它为非空时优先于配置文件。独立 CLI 的 `--root` 优先于两种环境设置。
 
 打开工作台「数据接入 → 本地 Markdown」点击「同步本地目录」即可增量入库（也可运行 CLI：`.venv/bin/python scripts/ingest_local_md.py --smoke-pack`）。规则：
 - 自动跳过 `.git`/`.venv`/隐藏目录与 `node_modules`，拦截指向根目录外的 symlink，单文件默认上限 `2 MiB`（可用 `EVIDPLANE_MD_MAX_FILE_BYTES` 调整）；

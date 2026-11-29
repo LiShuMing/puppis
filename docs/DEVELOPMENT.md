@@ -49,7 +49,7 @@ python3 scripts/check_architecture.py
 EVIDPLANE_RAW_BACKEND=local .venv/bin/python scripts/smoke_l0_quality.py
 ```
 
-`smoke_l0_quality.py` 自己创建临时 DB/raw；其中 fixture 的时间窗口依赖执行日期，若过期应通过单独 spec 修复测试时钟，不能直接把回归当作通过。
+`smoke_l0_quality.py` 自己创建临时 DB/raw；Notion 历史样本查询使用固定测试时钟，30 天窗口与生产默认行为见 [SPEC-0008](specs/0008-l0-fixture-clock.md)。
 
 `smoke_pack.py` / `smoke_lake.py` 会 force seed。MCP 不再自动 seed；开发 smoke 仍应显式隔离：
 

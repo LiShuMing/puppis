@@ -246,3 +246,44 @@ def test_reconcile_source_tombstones_scoped_to_source_id(tmp_path):
     found = search(db_path=str(db))
     assert found["total"] == 1
     assert found["items"][0]["title"] == "B1"
+
+
+def test_source_file_reload_errors_and_existing_environment(tmp_path, monkeypatch):
+    first = tmp_path / "First notes"
+    second = tmp_path / "Second"
+    _write_md(first / "one.md", "# Alpha")
+    _write_md(second / "two.md", "# Beta")
+    config = tmp_path / "sources.conf"
+    monkeypatch.delenv("EVIDPLANE_MD_ROOTS", raising=False)
+    monkeypatch.setenv("EVIDPLANE_MD_ROOTS_FILE", str(config))
+    service = Service(tmp_path / "file.db", LocalRawStore(tmp_path / "raw"))
+    first_entry = f"# local directories\n\nnotes={first}\n"
+    with TestClient(create_app(service), base_url="http://localhost") as client:
+        def health():
+            return client.get("/api/status").json()["local_md"]
+
+        def sync():
+            return _post(client, "sync-local-md", {})
+
+        assert "无法读取" in health()["config_error"]
+        assert sync().status_code == 400
+        config.write_text(first_entry, encoding="utf-8-sig")
+        assert [r["alias"] for r in health()["roots"]] == ["notes"]
+        assert sync().json()["inserted"] == 1
+        item_id = client.get("/api/search?q=Alpha").json()["items"][0]["item_id"]
+        config.write_text(first_entry + f"papers={second}\n")
+        updated = sync().json()
+        assert updated["inserted"] == updated["unchanged"] == 1
+        for invalid in ("missing_alias", "bad=relative/path", f"Notes={second}"):
+            config.write_text(first_entry + invalid)
+            assert "第 4 行" in health()["config_error"]
+            assert sync().status_code == 400
+            assert client.get("/api/search").json()["total"] == 2
+        config.write_bytes(b"\xff")
+        assert "UTF-8" in health()["config_error"]
+        monkeypatch.setenv("EVIDPLANE_MD_ROOTS", f"notes={first}")
+        assert health()["ok"] and sync().json()["unchanged"] == 1
+        assert client.get("/api/search?q=Alpha").json()["items"][0]["item_id"] == item_id
+        monkeypatch.delenv("EVIDPLANE_MD_ROOTS")
+        config.write_text(first_entry + f"papers={second}\n")
+        assert health()["ok"] and sync().json()["unchanged"] == 2

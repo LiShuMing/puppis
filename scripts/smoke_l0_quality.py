@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
@@ -210,6 +212,9 @@ def test_pack_budget(tmp: Path) -> dict:
     return results
 
 
+# The bundled Notion pages are dated October 2026. Exercise the recent-work
+# window at a fixed point relative to those pages, including in-process MCP.
+@patch("lake.query._now", lambda: datetime(2026, 10, 28, tzinfo=UTC))
 def test_search_get_pack_mcp(tmp: Path) -> dict:
     db = tmp / "flow.db"
     raw = tmp / "raw_flow"

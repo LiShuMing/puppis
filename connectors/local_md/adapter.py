@@ -56,6 +56,45 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _roots_from_file(filename: str) -> list[tuple[str, Path]]:
+    try:
+        config_path = Path(filename).expanduser()
+        if not config_path.is_file():
+            raise OSError("expected a regular configuration file")
+        lines = config_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError, RuntimeError, ValueError) as exc:
+        raise LocalMarkdownConfigError(
+            "无法读取目录配置文件，请检查 EVIDPLANE_MD_ROOTS_FILE、读权限和 UTF-8 编码"
+        ) from exc
+
+    roots = []
+    aliases = set()
+    for number, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        alias, sep, directory = line.partition("=")
+        alias = alias.strip()
+        path = Path(directory.strip())
+        if (
+            not sep
+            or not re.fullmatch(r"[a-zA-Z0-9_-]+", alias)
+            or not path.is_absolute()
+            or "\0" in directory
+        ):
+            raise LocalMarkdownConfigError(
+                f"目录配置文件第 {number} 行无效，应为 别名=绝对路径（别名用英文、数字、连字符或下划线）"
+            )
+        alias = _safe_alias(alias)
+        if alias.lower() in aliases:
+            raise LocalMarkdownConfigError(f"目录配置文件第 {number} 行的别名重复")
+        aliases.add(alias.lower())
+        roots.append((alias, path))
+    if not roots:
+        raise LocalMarkdownConfigError("目录配置文件没有登记目录，请加入一行 别名=绝对路径")
+    return roots
+
+
 def parse_md_roots(raw: str | None = None) -> list[tuple[str, Path]]:
     """Parse EVIDPLANE_MD_ROOTS into [(alias, Path), ...].
 
@@ -64,7 +103,8 @@ def parse_md_roots(raw: str | None = None) -> list[tuple[str, Path]]:
     """
     value = os.environ.get("EVIDPLANE_MD_ROOTS", "") if raw is None else raw
     if not value or not value.strip():
-        return []
+        filename = os.environ.get("EVIDPLANE_MD_ROOTS_FILE", "") if raw is None else ""
+        return _roots_from_file(filename) if filename.strip() else []
     entries: list[str] = []
     for line in value.splitlines():
         for part in line.split(os.pathsep):
