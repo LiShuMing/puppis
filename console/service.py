@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import os
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -21,7 +22,7 @@ from connectors.notion.adapter import (
     default_fixture_path,
     records_from_payload,
 )
-from lake.db import default_db_path
+from lake.db import connect, default_db_path, init_db
 from lake.ingest import ingest_pull_records, reconcile_source_tombstones
 from lake.query import get, overview, pack, search
 from lake.raw_store import RawStore, open_raw_store
@@ -37,7 +38,8 @@ class Service:
     ):
         self.db_path = str(db_path or default_db_path())
         self.store = raw_store or open_raw_store()
-        overview(db_path=self.db_path)
+        with closing(connect(self.db_path)) as conn:
+            init_db(conn)
 
     def status(self):
         result = overview(db_path=self.db_path)

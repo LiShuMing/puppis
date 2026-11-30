@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from lake.db import connect, default_db_path, init_db, item_count
+from lake.db import connect, default_db_path, init_db, item_count, sync_search_index
 
 _SH_TZ = timezone(timedelta(hours=8))
 
@@ -253,6 +253,7 @@ def seed_fake(db_path: str | Path | None = None, *, force: bool = False) -> dict
                WHERE source_id IN ('src_calendar_dogfood', 'src_notion_dogfood', 'src_github_dogfood')""",
             ('{"source":"export","human_reviewed":false,"demo":true}',),
         )
+        sync_search_index(conn)
         conn.commit()
         return {"db": str(path), "seeded": n, "existing": existing, "skipped": False}
     finally:

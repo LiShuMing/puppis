@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "label_scope": "synthetic_only",
+  "description": "Baseline of unresolved semantic gaps for subsequent vector/reranking stages.",
+  "queries": [
+    {
+      "id": "no-overlap-synonym",
+      "category": "synonym",
+      "question": "怎样减少重复式的盘片操作",
+      "relevance": {
+        "cache": 3
+      }
+    },
+    {
+      "id": "negative-constraint",
+      "category": "negation",
+      "question": "哪些方案不支持回滚",
+      "relevance": {
+        "rollback-no": 3
+      },
+      "forbidden_ids": [
+        "rollback-yes"
+      ]
+    },
+    {
+      "id": "relative-date",
+      "category": "time",
+      "question": "昨天关于增量刷新有哪些讨论",
+      "relevance": {},
+      "expect_empty": true
+    }
+  ]
+}

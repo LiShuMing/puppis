@@ -86,3 +86,7 @@ Tools: `search`, `get`, `pack` (`template=work`), `list_connectors`.
 An empty database stays empty. Import explicitly marked demo data from the local
 workspace, or use `python -m lake.seed` with an isolated database for development.
 
+
+### 本地知识工具
+
+ChatGPT 导入、证据恢复与混合检索见[知识检索](docs/unified-knowledge.md)和[证据恢复](docs/recovery.md)。常规工作台和 MCP 沿用原入口。需要答案校验或知识问答时，显式运行 `python -m application.mcp_server`。

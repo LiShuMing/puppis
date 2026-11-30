@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """Ingest Calendar → raw → lake. Offline: --fixture. ICS: CALENDAR_ICS_PATH."""
+
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import httpx
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-from connectors.calendar.adapter import (  # noqa: E402
+from connectors.calendar.adapter import (
     CalendarConfigError,
     CalendarConnector,
     default_fixture_path,
 )
-from lake.api import pack, search  # noqa: E402
-from lake.db import default_db_path  # noqa: E402
-from lake.ingest import ingest_pull_records  # noqa: E402
-from lake.raw_store import default_raw_root, open_raw_store  # noqa: E402
+from connectors.calendar.google import CalendarAPIConfigError
+from lake.db import default_db_path
+from lake.diagnostics import record_failure
+from lake.ingest import IngestError, ingest_pull_records
+from lake.query import pack, search
+from lake.raw_store import LocalRawStore, open_raw_store
+from lake.sources import source_cursor
 
 
 def _parse_since(value: str | None) -> datetime | None:
@@ -27,13 +33,13 @@ def _parse_since(value: str | None) -> datetime | None:
         return None
     if value.endswith("d") and value[:-1].isdigit():
         days = int(value[:-1])
-        return datetime.now(timezone.utc) - timedelta(days=days)
+        return datetime.now(UTC) - timedelta(days=days)
     s = value.strip()
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -61,9 +67,29 @@ def main() -> int:
         action="store_true",
         help="After ingest, print pack(work) cites for google_calendar",
     )
+    p.add_argument(
+        "--source-id",
+        default="src_google_calendar",
+        help="Stable identity for this selected calendar",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Use the stored API sync token; incompatible with --since/fixture/ICS",
+    )
     args = p.parse_args()
 
+    store = LocalRawStore(args.raw_root) if args.raw_root else open_raw_store()
+    mode = "fixture" if args.fixture is not None else "ics" if args.ics else "api"
+    db = args.db or str(default_db_path())
     try:
+        if args.resume and (args.since or args.fixture is not None or args.ics):
+            raise CalendarConfigError("--resume requires API mode without --since")
+        cursor = (
+            source_cursor(db, args.source_id, "google_calendar")
+            if args.resume
+            else None
+        )
         if args.fixture is not None:
             connector = CalendarConnector(fixture_path=args.fixture)
             mode = "fixture"
@@ -71,19 +97,22 @@ def main() -> int:
             connector = CalendarConnector(ics_path=args.ics)
             mode = "ics"
         else:
-            connector = CalendarConnector()
+            connector = CalendarConnector(cursor=cursor)
             mode = connector.health().get("mode", "api")
+        if args.resume and mode != "api":
+            raise CalendarConfigError("--resume requires API mode")
         health = connector.health()
         print("=== health ===")
         print(json.dumps(health, ensure_ascii=False, indent=2))
         since = _parse_since(args.since)
         records = connector.pull(since=since)
-    except CalendarConfigError as e:
-        print(f"config error: {e}", file=sys.stderr)
-        return 2
-    except Exception as e:
-        print(f"pull failed: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
+        is_config = isinstance(exc, (CalendarConfigError, CalendarAPIConfigError))
+        stage = "config" if is_config else "pull"
+        err_uri = record_failure(store, "google_calendar", stage, exc, mode=mode)
+        print(f"{stage} failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"error_uri: {err_uri or 'not persisted'}", file=sys.stderr)
+        return 2 if is_config else 1
 
     print(f"\n=== pull ({mode}) ===")
     print(
@@ -98,20 +127,21 @@ def main() -> int:
         )
     )
 
-    if args.raw_root:
-        from lake.raw_store import LocalRawStore
+    try:
+        result = ingest_pull_records(
+            records,
+            raw_store=store,
+            source_id=args.source_id,
+            connector_id="google_calendar",
+            cursor=connector.next_cursor if mode == "api" else None,
+            db_path=db,
+            config={"mode": mode, "since": args.since},
+        )
+    except IngestError as exc:
+        print(f"ingest failed: {exc}", file=sys.stderr)
+        print(f"error_uri: {exc.error_uri or 'not persisted'}", file=sys.stderr)
+        return 1
 
-        store = LocalRawStore(Path(args.raw_root).expanduser())
-    else:
-        store = open_raw_store()
-    db = args.db or str(default_db_path())
-    result = ingest_pull_records(
-        records,
-        raw_store=store,
-        source_id="src_google_calendar",
-        db_path=db,
-        config={"mode": mode, "since": args.since},
-    )
     print("\n=== ingest ===")
     print(
         json.dumps(

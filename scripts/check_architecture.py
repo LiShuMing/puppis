@@ -62,7 +62,7 @@ def violations(source: str, path: str) -> list[str]:
                     else "connectors.base"
                 )
                 allowed = (
-                    module == "connectors.base"
+                    module in {"connectors.base", "connectors.pagination"}
                     or module == own
                     or module.startswith(own + ".")
                 )
@@ -83,7 +83,10 @@ def violations(source: str, path: str) -> list[str]:
                 and layer in {"lake", "serve", "console"}
             ):
                 allowed = path == "lake/raw_store.py" and top == "opendal"
-            if path == "connectors/base.py" and top in NETWORK:
+            if (
+                path in {"connectors/base.py", "connectors/pagination.py"}
+                and top in NETWORK
+            ):
                 allowed = False
             if not allowed:
                 errors.append(f"{path}:{node.lineno}: forbidden dependency {module}")

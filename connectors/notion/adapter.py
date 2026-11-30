@@ -1,4 +1,5 @@
 """Notion adapter: pull(since) → PullRecord[] via REST or offline fixture."""
+
 from __future__ import annotations
 
 import json
@@ -13,6 +14,7 @@ from typing import Any, Callable
 import httpx
 
 from connectors.base import PullRecord
+from connectors.pagination import IncompletePullError, RequestBudget, next_cursor
 
 NOTION_VERSION = "2022-06-28"
 NOTION_API = "https://api.notion.com/v1"
@@ -193,6 +195,7 @@ def records_from_payload(
                 text=text,
                 raw=raw,
                 provenance={"source": "platform", "human_reviewed": False},
+                deleted=bool(page.get("archived") or page.get("in_trash")),
             )
         )
     return out
@@ -254,7 +257,9 @@ class NotionConnector:
             if retry_max_seconds is not None
             else _env_float("NOTION_HTTP_RETRY_MAX_SECONDS", _DEFAULT_RETRY_MAX)
         )
-        self._sleep: Callable[[float], None] = sleep if sleep is not None else time.sleep
+        self._sleep: Callable[[float], None] = (
+            sleep if sleep is not None else time.sleep
+        )
         self._transport = transport
         # Cleared at the start of each pull(); structured, no secrets.
         self.last_errors: list[dict[str, Any]] = []
@@ -417,10 +422,15 @@ class NotionConnector:
 
     def _pull_api(self, since: datetime | None) -> list[PullRecord]:
         pages: list[dict[str, Any]] = []
+        budget = RequestBudget()
         with httpx.Client(**self._client_kwargs()) as client:
             if self._database_id:
                 try:
-                    pages.extend(self._query_database(client, self._database_id, since))
+                    pages.extend(
+                        self._query_database(
+                            client, self._database_id, since, budget=budget
+                        )
+                    )
                 except Exception as exc:
                     # DB query is a hard failure for that source; record + re-raise
                     # so callers without page_ids still see a failed pull.
@@ -428,7 +438,7 @@ class NotionConnector:
                         page_id=self._database_id,
                         stage="database_query",
                         error=type(exc).__name__,
-                        message=str(exc),
+                        message=type(exc).__name__,
                     )
                     if not self._page_ids:
                         raise
@@ -437,6 +447,7 @@ class NotionConnector:
             for pid in self._page_ids:
                 stage = "get_page"
                 try:
+                    budget.consume()
                     page = self._get_page(client, pid)
                     if page is None:
                         self._record_page_error(
@@ -449,15 +460,21 @@ class NotionConnector:
                         continue
                     block_id = str(page.get("id") or pid)
                     stage = "list_blocks"
-                    blocks = self._list_blocks(client, block_id)
+                    blocks = (
+                        []
+                        if page.get("archived") or page.get("in_trash")
+                        else self._list_blocks(client, block_id, budget=budget)
+                    )
                     pages.append({**page, "_blocks": blocks})
                 except httpx.HTTPStatusError as exc:
-                    status = exc.response.status_code if exc.response is not None else None
+                    status = (
+                        exc.response.status_code if exc.response is not None else None
+                    )
                     self._record_page_error(
                         page_id=pid,
                         stage=stage,
                         error="HTTPStatusError",
-                        message=str(exc),
+                        message=type(exc).__name__,
                         status=status,
                     )
                 except Exception as exc:
@@ -465,7 +482,7 @@ class NotionConnector:
                         page_id=pid,
                         stage=stage,
                         error=type(exc).__name__,
-                        message=str(exc),
+                        message=type(exc).__name__,
                     )
 
             # Dedupe by id; enrich blocks for database rows that lack _blocks.
@@ -481,14 +498,18 @@ class NotionConnector:
                     continue
                 pid = str(p["id"])
                 try:
-                    blocks = self._list_blocks(client, pid)
+                    blocks = (
+                        []
+                        if p.get("archived") or p.get("in_trash")
+                        else self._list_blocks(client, pid, budget=budget)
+                    )
                     enriched.append({**p, "_blocks": blocks})
                 except Exception as exc:
                     self._record_page_error(
                         page_id=pid,
                         stage="list_blocks",
                         error=type(exc).__name__,
-                        message=str(exc),
+                        message=type(exc).__name__,
                     )
         return records_from_payload(enriched, since=since)
 
@@ -497,6 +518,8 @@ class NotionConnector:
         client: httpx.Client,
         database_id: str,
         since: datetime | None,
+        *,
+        budget: RequestBudget | None = None,
     ) -> list[dict[str, Any]]:
         body: dict[str, Any] = {"page_size": 50}
         cutoff = _parse_since(since)
@@ -509,12 +532,18 @@ class NotionConnector:
             }
         results: list[dict[str, Any]] = []
         cursor: str | None = None
+        seen: set[str] = set()
+        budget = budget if budget is not None else RequestBudget()
         while True:
             payload = dict(body)
             if cursor:
                 payload["start_cursor"] = cursor
+            budget.consume()
             r = self._request(
-                client, "POST", f"{NOTION_API}/databases/{database_id}/query", json=payload
+                client,
+                "POST",
+                f"{NOTION_API}/databases/{database_id}/query",
+                json=payload,
             )
             r.raise_for_status()
             data = r.json()
@@ -523,9 +552,7 @@ class NotionConnector:
                     results.append(row)
             if not data.get("has_more"):
                 break
-            cursor = data.get("next_cursor")
-            if not cursor:
-                break
+            cursor = next_cursor(data.get("next_cursor"), seen)
         return results
 
     def _get_page(self, client: httpx.Client, page_id: str) -> dict[str, Any] | None:
@@ -537,29 +564,53 @@ class NotionConnector:
         data = r.json()
         return data if isinstance(data, dict) else None
 
-    def _list_blocks(self, client: httpx.Client, block_id: str) -> list[dict[str, Any]]:
+    def _list_blocks(
+        self,
+        client: httpx.Client,
+        block_id: str,
+        *,
+        budget: RequestBudget | None = None,
+        ancestors: tuple[str, ...] = (),
+    ) -> list[dict[str, Any]]:
+        if block_id in ancestors or len(ancestors) >= 32:
+            raise IncompletePullError("Notion block tree is cyclic or too deep")
+        budget = budget if budget is not None else RequestBudget()
         results: list[dict[str, Any]] = []
-        cursor: str | None = None
+        cursor = None
+        seen: set[str] = set()
         while True:
             params: dict[str, Any] = {"page_size": 100}
             if cursor:
                 params["start_cursor"] = cursor
-            r = self._request(
+            budget.consume()
+            response = self._request(
                 client, "GET", f"{NOTION_API}/blocks/{block_id}/children", params=params
             )
-            r.raise_for_status()
-            data = r.json()
+            response.raise_for_status()
+            data = response.json()
             for row in data.get("results") or []:
-                if isinstance(row, dict):
-                    results.append(row)
-                    # Capture nested children; a failed subtree fails this page.
-                    if row.get("has_children") and row.get("id"):
-                        results.extend(self._list_blocks(client, str(row["id"])))
+                if not isinstance(row, dict):
+                    raise IncompletePullError("invalid Notion block")
+                results.append(row)
+                if row.get("has_children"):
+                    child = row.get("id")
+                    if not child:
+                        raise IncompletePullError(
+                            "Notion child block is missing its ID"
+                        )
+                    results.extend(
+                        self._list_blocks(
+                            client,
+                            str(child),
+                            budget=budget,
+                            ancestors=(*ancestors, block_id),
+                        )
+                    )
+                if len(results) > 10000:
+                    raise IncompletePullError("Notion block count limit exceeded")
             if not data.get("has_more"):
                 break
-            cursor = data.get("next_cursor")
-            if not cursor:
-                break
+            cursor = next_cursor(data.get("next_cursor"), seen)
         return results
 
 

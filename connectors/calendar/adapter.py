@@ -1,15 +1,19 @@
-"""Calendar adapter: pull(since) → PullRecord[] via fixture, ICS, or Google API stub."""
+"""Calendar adapter: pull(since) → PullRecord[] via fixture, ICS, or read-only Google API."""
+
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from connectors.base import PullRecord
+from connectors.calendar.google import GoogleCalendarClient
 
 CONNECTOR_ID = "google_calendar"
 _FIXTURE_PATH = Path(__file__).with_name("demo_pull.json")
@@ -23,8 +27,8 @@ def _parse_since(since: datetime | None) -> datetime | None:
     if since is None:
         return None
     if since.tzinfo is None:
-        return since.replace(tzinfo=timezone.utc)
-    return since.astimezone(timezone.utc)
+        return since.replace(tzinfo=UTC)
+    return since.astimezone(UTC)
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -41,7 +45,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -75,11 +79,13 @@ def _event_updated_iso(event: dict[str, Any]) -> str:
     start = _event_start_iso(event)
     if start:
         return str(start)
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _event_to_record(event: dict[str, Any]) -> PullRecord:
     eid = str(event.get("id") or event.get("uid") or event.get("UID") or "unknown")
+    if not eid or eid == "unknown":
+        raise CalendarConfigError("calendar event is missing its stable ID")
     title = (
         event.get("summary")
         or event.get("SUMMARY")
@@ -99,7 +105,14 @@ def _event_to_record(event: dict[str, Any]) -> PullRecord:
         text_parts.append(str(desc).strip())
     text = "\n".join(text_parts)
     return PullRecord(
-        item_id=_item_id_for(eid),
+        item_id=(
+            "cal_api_"
+            + hashlib.sha256(
+                json.dumps([event["_calendar_id"], eid]).encode()
+            ).hexdigest()
+            if event.get("_calendar_id")
+            else _item_id_for(eid)
+        ),
         connector_id=CONNECTOR_ID,
         kind="event",
         title=str(title),
@@ -107,7 +120,21 @@ def _event_to_record(event: dict[str, Any]) -> PullRecord:
         captured_at=_event_updated_iso(event),
         text=text,
         raw=event,
-        provenance={"source": "platform", "human_reviewed": False},
+        provenance={
+            "source": "platform",
+            "human_reviewed": False,
+            **(
+                {"calendar_id": event["_calendar_id"]}
+                if event.get("_calendar_id")
+                else {}
+            ),
+            **(
+                {"ics_timezone": event["_ics_timezone"]}
+                if event.get("_ics_timezone")
+                else {}
+            ),
+        },
+        deleted=str(event.get("status", "")).lower() in ("cancelled", "canceled"),
         valid_from=str(start) if start else None,
         valid_to=str(end) if end else None,
     )
@@ -130,17 +157,22 @@ def records_from_events(
             if stamp is not None and stamp < cutoff:
                 continue
         out.append(rec)
+    if len({rec.item_id for rec in out}) != len(out):
+        raise CalendarConfigError("calendar input has duplicate or colliding event IDs")
     return out
 
 
 # --- minimal ICS parser (VEVENT only) ---
+
 
 def _unfold_ics(text: str) -> str:
     # RFC 5545 line folding: CRLF + space/tab continuation
     return re.sub(r"\r?\n[ \t]", "", text)
 
 
-def _parse_ics_vevents(text: str) -> list[dict[str, Any]]:
+def _parse_ics_vevents(
+    text: str, *, default_timezone: str = "UTC"
+) -> list[dict[str, Any]]:
     text = _unfold_ics(text)
     events: list[dict[str, Any]] = []
     blocks = re.split(r"(?i)BEGIN:VEVENT", text)
@@ -148,16 +180,27 @@ def _parse_ics_vevents(text: str) -> list[dict[str, Any]]:
         end = re.search(r"(?i)END:VEVENT", block)
         body = block[: end.start()] if end else block
         fields: dict[str, str] = {}
+        timezones: dict[str, str] = {}
         for line in body.splitlines():
             line = line.strip()
             if not line or ":" not in line:
                 continue
             name, _, value = line.partition(":")
-            name = name.split(";", 1)[0].upper()
+            parts = name.split(";")
+            name = parts[0].upper()
+            for param in parts[1:]:
+                if param.upper().startswith("TZID="):
+                    timezones[name] = param.split("=", 1)[1].strip('"')
             fields[name] = value.strip()
         if not fields:
             continue
-        uid = fields.get("UID") or fields.get("SUMMARY") or f"ics_{len(events)}"
+        if fields.get("RRULE") or fields.get("RDATE") or fields.get("RECURRENCE-ID"):
+            raise CalendarConfigError(
+                "ICS recurrence expansion is not supported; export individual occurrences"
+            )
+        uid = fields.get("UID")
+        if not uid:
+            raise CalendarConfigError("ICS event requires UID")
         start_raw = fields.get("DTSTART")
         end_raw = fields.get("DTEND")
         event: dict[str, Any] = {
@@ -167,39 +210,54 @@ def _parse_ics_vevents(text: str) -> list[dict[str, Any]]:
             "description": fields.get("DESCRIPTION", "").replace("\\n", "\n"),
             "url": fields.get("URL"),
             "status": (fields.get("STATUS") or "confirmed").lower(),
-            "updated": fields.get("LAST-MODIFIED") or fields.get("DTSTAMP") or start_raw,
-            "start": _ics_dt_to_google_shape(start_raw),
-            "end": _ics_dt_to_google_shape(end_raw),
+            "updated": (
+                _ics_dt_to_google_shape(
+                    fields.get("LAST-MODIFIED") or fields.get("DTSTAMP") or start_raw,
+                    timezone_name=timezones.get(
+                        "LAST-MODIFIED",
+                        timezones.get(
+                            "DTSTAMP", timezones.get("DTSTART", default_timezone)
+                        ),
+                    ),
+                )
+                or {}
+            ).get("dateTime")
+            or (_ics_dt_to_google_shape(start_raw) or {}).get("date"),
+            "start": _ics_dt_to_google_shape(
+                start_raw, timezone_name=timezones.get("DTSTART", default_timezone)
+            ),
+            "end": _ics_dt_to_google_shape(
+                end_raw, timezone_name=timezones.get("DTEND", default_timezone)
+            ),
+            "_ics_timezone": timezones.get("DTSTART", default_timezone),
             "_source": "ics",
         }
         events.append(event)
     return events
 
 
-def _ics_dt_to_google_shape(value: str | None) -> dict[str, str] | None:
+def _ics_dt_to_google_shape(
+    value: str | None, *, timezone_name: str = "UTC"
+) -> dict[str, str] | None:
+    """Preserve date-only values; resolve floating or TZID time explicitly."""
     if not value:
         return None
-    v = value.strip()
-    # date only YYYYMMDD
-    if re.fullmatch(r"\d{8}", v):
-        return {"date": f"{v[0:4]}-{v[4:6]}-{v[6:8]}"}
-    # YYYYMMDDTHHMMSSZ or with TZID already stripped
-    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?", v)
-    if m:
-        y, mo, d, h, mi, s = m.groups()
-        suffix = "Z" if v.endswith("Z") else ""
-        iso = f"{y}-{mo}-{d}T{h}:{mi}:{s}"
-        if suffix:
-            iso += "+00:00"
-        return {"dateTime": iso}
-    # already ISO-ish
-    if "T" in v or "-" in v:
-        return {"dateTime": v}
-    return {"dateTime": v}
+    value = value.strip()
+    if re.fullmatch(r"\d{8}", value):
+        return {"date": datetime.strptime(value, "%Y%m%d").date().isoformat()}
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=ZoneInfo(timezone_name))
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise CalendarConfigError(
+            "invalid ICS timestamp or unsupported timezone"
+        ) from exc
+    return {"dateTime": stamp.isoformat()}
 
 
 class CalendarConnector:
-    """pull(since) from fixture JSON, ICS file/URL, or Google Calendar API (stub)."""
+    """pull(since) from fixture JSON, ICS file/URL, or Google Calendar API."""
 
     connector_id = CONNECTOR_ID
 
@@ -210,21 +268,30 @@ class CalendarConnector:
         ics_path: str | Path | None = None,
         ics_url: str | None = None,
         timeout: float = 30.0,
+        calendar_id: str | None = None,
+        token: str | None = None,
+        credentials_path: str | Path | None = None,
+        cursor: dict | None = None,
+        default_timezone: str | None = None,
     ) -> None:
         self._fixture_path = Path(fixture_path) if fixture_path else None
         env_ics = os.environ.get("CALENDAR_ICS_PATH") or os.environ.get(
             "GOOGLE_CALENDAR_ICS_PATH"
         )
-        self._ics_path = Path(ics_path) if ics_path else (
-            Path(env_ics) if env_ics else None
+        self._ics_path = (
+            Path(ics_path) if ics_path else (Path(env_ics) if env_ics else None)
         )
         self._ics_url = ics_url or os.environ.get("CALENDAR_ICS_URL")
         self._timeout = timeout
-        # API stub markers (never load secrets into health)
-        self._has_api_creds = bool(
-            os.environ.get("GOOGLE_CALENDAR_CREDENTIALS")
-            or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-            or os.environ.get("GOOGLE_CALENDAR_TOKEN")
+        self._calendar_id = calendar_id or os.environ.get("GOOGLE_CALENDAR_ID")
+        self._token = token or os.environ.get("GOOGLE_CALENDAR_TOKEN")
+        self._credentials_path = credentials_path or os.environ.get(
+            "GOOGLE_CALENDAR_CREDENTIALS"
+        )
+        self._cursor = cursor
+        self.next_cursor: dict = {}
+        self._default_timezone = default_timezone or os.environ.get(
+            "CALENDAR_ICS_TIMEZONE", "UTC"
         )
 
     def health(self) -> dict[str, Any]:
@@ -249,14 +316,10 @@ class CalendarConnector:
         return {
             "connector_id": self.connector_id,
             "mode": "api",
-            "ok": False,
-            "has_credentials": self._has_api_creds,
-            "todo": (
-                "Google Calendar OAuth not implemented in L0. "
-                "Use fixture_path=…/demo_pull.json or CALENDAR_ICS_PATH / "
-                "CALENDAR_ICS_URL. API needs GOOGLE_CALENDAR_CREDENTIALS "
-                "(OAuth client JSON) + calendar id — see docs/connector-env.md."
-            ),
+            "ok": bool(self._calendar_id and (self._token or self._credentials_path)),
+            "has_credentials": bool(self._token or self._credentials_path),
+            "has_calendar_id": bool(self._calendar_id),
+            "readiness_only": True,
         }
 
     def pull(self, since: datetime | None = None) -> list[PullRecord]:
@@ -264,12 +327,23 @@ class CalendarConnector:
             return self._pull_fixture(since)
         if self._ics_path is not None or self._ics_url:
             return self._pull_ics(since)
-        raise CalendarConfigError(
-            "Calendar connector: Google Calendar API not implemented yet (TODO). "
-            "Pass fixture_path for offline smoke, or set CALENDAR_ICS_PATH / "
-            "CALENDAR_ICS_URL. For live API later: GOOGLE_CALENDAR_CREDENTIALS "
-            "+ GOOGLE_CALENDAR_ID (see docs/connector-env.md)."
+        if not self._calendar_id or not (self._token or self._credentials_path):
+            raise CalendarConfigError(
+                "API requires GOOGLE_CALENDAR_ID and token / authorized_user credentials"
+            )
+        self.next_cursor = {}
+        batch = GoogleCalendarClient(
+            self._calendar_id,
+            token=self._token,
+            credentials_path=self._credentials_path,
+            timeout=self._timeout,
+        ).pull(since=since, cursor=self._cursor)
+        records = records_from_events(
+            [{**event, "_calendar_id": self._calendar_id} for event in batch.events],
+            since=None,
         )
+        self.next_cursor = batch.cursor
+        return records
 
     def _pull_fixture(self, since: datetime | None) -> list[PullRecord]:
         path = self._fixture_path or _FIXTURE_PATH
@@ -288,11 +362,18 @@ class CalendarConnector:
             text = self._ics_path.read_text(encoding="utf-8", errors="replace")
         else:
             assert self._ics_url
-            with urlopen(self._ics_url, timeout=self._timeout) as resp:  # noqa: S310
-                text = resp.read().decode("utf-8", errors="replace")
-        events = _parse_ics_vevents(text)
+            with urlopen(self._ics_url, timeout=self._timeout) as resp:
+                data = resp.read(16 * 1024 * 1024 + 1)
+                if len(data) > 16 * 1024 * 1024:
+                    raise CalendarConfigError("ICS size limit exceeded")
+                text = data.decode("utf-8")
+        events = _parse_ics_vevents(text, default_timezone=self._default_timezone)
         return records_from_events(events, since=since)
 
 
 def default_fixture_path() -> Path:
     return _FIXTURE_PATH
+
+
+# Retain the original private spelling for existing offline callers.
+_records_from_events = records_from_events

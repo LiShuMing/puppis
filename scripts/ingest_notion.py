@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ingest Notion → raw (file:// or S3) → lake. Offline: --fixture. Live: NOTION_* env."""
+
 from __future__ import annotations
 
 import argparse
@@ -48,7 +49,10 @@ def _record_error(store, name: str, payload: dict) -> str | None:
     try:
         return store.write_error("notion", name, payload)
     except Exception as exc:
-        print(f"warning: could not write errors/: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            f"warning: could not write errors/: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -90,7 +94,11 @@ def main() -> int:
         default=None,
         help="ISO timestamp or Nd (e.g. 30d). Default: all / API filter none",
     )
-    p.add_argument("--db", default=None, help="SQLite path (default data/puppis.db or EVIDPLANE_DB)")
+    p.add_argument(
+        "--db",
+        default=None,
+        help="SQLite path (default data/puppis.db or EVIDPLANE_DB)",
+    )
     p.add_argument(
         "--raw-root",
         default=None,
@@ -104,15 +112,6 @@ def main() -> int:
     args = p.parse_args()
 
     fixture = args.fixture
-    use_api = fixture is None
-    if use_api and not os.environ.get("NOTION_TOKEN"):
-        print(
-            "NOTION_TOKEN not set. Use --fixture for offline smoke, or export "
-            "NOTION_TOKEN plus NOTION_DATABASE_ID and/or NOTION_PAGE_IDS.",
-            file=sys.stderr,
-        )
-        return 2
-
     store = _open_store(args.raw_root)
     mode = "fixture" if fixture is not None else "api"
 
@@ -127,7 +126,7 @@ def main() -> int:
         print(json.dumps(health, ensure_ascii=False, indent=2))
         since = _parse_since(args.since)
         records = connector.pull(since=since)
-    except NotionConfigError as e:
+    except NotionConfigError:
         err_uri = _record_error(
             store,
             f"config_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
@@ -135,10 +134,14 @@ def main() -> int:
                 "stage": "config",
                 "mode": mode,
                 "error": "NotionConfigError",
-                "message": str(e),
             },
         )
-        print(f"config error: {e}", file=sys.stderr)
+        message = (
+            "Set NOTION_TOKEN and NOTION_DATABASE_ID or NOTION_PAGE_IDS."
+            if mode == "api"
+            else "Invalid or missing Notion fixture."
+        )
+        print(f"config error: {message}", file=sys.stderr)
         if err_uri:
             print(f"error_uri: {err_uri}", file=sys.stderr)
         return 2
@@ -151,10 +154,9 @@ def main() -> int:
                 "stage": "pull",
                 "mode": mode,
                 "error": type(e).__name__,
-                "message": str(e),
             },
         )
-        print(f"pull failed: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"pull failed: {type(e).__name__}", file=sys.stderr)
         if err_uri:
             print(f"error_uri: {err_uri}", file=sys.stderr)
         return 1

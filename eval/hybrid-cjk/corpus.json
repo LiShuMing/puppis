@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "description": "Frozen local synthetic CJK witnesses; no private data.",
+  "items": [
+    {
+      "id": "aggregate",
+      "role": "user",
+      "conversation": "aggregate",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "分组聚合",
+      "text": "分组聚合先验证等价性，然后比较执行计划。"
+    },
+    {
+      "id": "refresh",
+      "role": "user",
+      "conversation": "refresh",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "增量刷新",
+      "text": "增量刷新只处理发生变化的数据，仍保留全量刷新。"
+    },
+    {
+      "id": "rollback-no",
+      "role": "user",
+      "conversation": "rollback-no",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "方案甲",
+      "text": "方案甲不支持回滚，需要人工恢复快照。"
+    },
+    {
+      "id": "rollback-yes",
+      "role": "user",
+      "conversation": "rollback-yes",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "方案乙",
+      "text": "方案乙支持回滚，失败后恢复旧版本。"
+    },
+    {
+      "id": "identifier-exact",
+      "role": "user",
+      "conversation": "identifier-exact",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "用例甲",
+      "text": "SQLTask_Case17 验证空输入的分组行为。"
+    },
+    {
+      "id": "identifier-near",
+      "role": "user",
+      "conversation": "identifier-near",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "用例乙",
+      "text": "SQLTask_Case170 验证普通输入，不属于用例甲。"
+    },
+    {
+      "id": "identifier-suffix",
+      "role": "user",
+      "conversation": "identifier-suffix",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "用例丙",
+      "text": "SQLTask_Case17_backup 是备份用例。"
+    },
+    {
+      "id": "cache",
+      "role": "user",
+      "conversation": "cache",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "缓存机制",
+      "text": "缓存命中后可以避免反复读取磁盘。"
+    },
+    {
+      "id": "calendar",
+      "role": "user",
+      "conversation": "calendar",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "日历",
+      "text": "明天上午开会，需要确认会议室。"
+    },
+    {
+      "id": "notion-refresh",
+      "role": "user",
+      "conversation": "notion-refresh",
+      "sequence": 0,
+      "connector": "notion",
+      "title": "外部笔记",
+      "text": "增量刷新必须验证输出结果。"
+    },
+    {
+      "id": "identifier-prose",
+      "role": "user",
+      "conversation": "identifier-prose",
+      "sequence": 0,
+      "connector": "chatgpt_export",
+      "title": "相关说明",
+      "text": "SQLTask_Case170 的资料需要查找；聚合优化与 SQLTask_Case17 无关。"
+    }
+  ]
+}

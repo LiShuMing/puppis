@@ -1,4 +1,5 @@
 """Shared Evidence contract (connectors → lake)."""
+
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -18,6 +19,7 @@ class Evidence(BaseModel):
     content_sha256: str
     raw_uri: str | None = None
     text: str = ""
+    deleted: bool = False
     provenance: dict[str, Any] = Field(
         default_factory=lambda: {"source": "platform", "human_reviewed": False}
     )

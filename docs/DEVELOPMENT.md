@@ -89,3 +89,5 @@ Ruff 当前全仓有历史告警，见评审。新 Python 检查代码要 lint�
 PR/最终交接给出：问题与新行为、spec 链接和确认依据、AC 验证证据、兼容/数据影响、剩余限制。使用 [.github/pull_request_template.md](../.github/pull_request_template.md)。不得宣称 mock 已验证真实 OSS、工具注册已验证 Cursor，或 pytest 已验证全部端到端行为。
 
 没有要求发布时，完成本地可审查改动即可。遗留问题更新评审/索引，不以顺手修复扩大本次任务。
+
+本地知识问答和答案校验使用显式入口 `python -m application.mcp_server`（安装后为 `puppis-knowledge-mcp`），常规工作台和 `puppis-mcp` 保留原连接契约。知识入口的离线校验使用 `scripts/check_stdio.py`，请传入新建的临时工作目录。

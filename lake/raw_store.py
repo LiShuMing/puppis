@@ -1,13 +1,17 @@
 """Raw object store: local file:// (default) or S3-compatible (Aliyun OSS)."""
+
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import unquote, urlsplit
+from uuid import uuid4
+
+from lake import raw_objects
+from lake.raw_objects import serialize_payload as _serialize_payload
 
 
 def default_raw_root() -> Path:
@@ -17,23 +21,16 @@ def default_raw_root() -> Path:
     return (Path.home() / ".evidplane").resolve()
 
 
-def _serialize_payload(payload: dict[str, Any] | bytes | str) -> bytes:
-    if isinstance(payload, bytes):
-        return payload
-    if isinstance(payload, str):
-        return payload.encode("utf-8")
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2).encode(
-        "utf-8"
-    )
-
-
 def _safe_item_id(item_id: str) -> str:
     return hashlib.sha256(item_id.encode("utf-8")).hexdigest()
 
 
 def _safe_component(value: str) -> str:
-    if not value or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in value):
-        raise ValueError("invalid storage component")
+    if not value or any(
+        ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+        for ch in value
+    ):
+        return "~" + hashlib.sha256(value.encode("utf-8")).hexdigest()
     return value
 
 
@@ -68,8 +65,7 @@ class RawStore(Protocol):
         payload: dict[str, Any],
         *,
         when: datetime | None = None,
-    ) -> str:
-        ...
+    ) -> str: ...
 
 
 class LocalRawStore:
@@ -110,25 +106,20 @@ class LocalRawStore:
         data = _serialize_payload(payload)
         digest = hashlib.sha256(data).hexdigest()
         path = self.path_for(connector_id, item_id, when=when, digest=digest)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-            temp_path = Path(temp.name)
-            try:
-                temp.write(data)
-                temp.flush()
-                os.fsync(temp.fileno())
-            except BaseException:
-                temp_path.unlink(missing_ok=True)
-                raise
-        try:
-            try:
-                os.link(temp_path, path)
-            except FileExistsError:
-                if path.read_bytes() != data:
-                    raise ValueError("existing raw object failed content verification")
-        finally:
-            temp_path.unlink(missing_ok=True)
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError("raw object path escapes the selected root")
+        raw_objects.publish_immutable(path, data)
         return digest, path.as_uri()
+
+    def read(self, uri: str, digest: str) -> bytes:
+        """Read and verify only local objects contained in the selected root."""
+        parts = urlsplit(uri)
+        if parts.scheme != "file" or parts.netloc or parts.query or parts.fragment:
+            raise ValueError("expected a local raw URI")
+        path = Path(unquote(parts.path)).resolve()
+        if not path.is_relative_to(self.root):
+            raise ValueError("raw URI is outside the selected root")
+        return raw_objects.read_verified(path, digest)
 
     def write_error(
         self,
@@ -146,12 +137,12 @@ class LocalRawStore:
             / "errors"
             / yyyy
             / mm
-            / f"{_safe_component(name)}.json"
+            / f"{_safe_component(name)}-{uuid4().hex}.json"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError("raw diagnostic path escapes the selected root")
+        raw_objects.publish_immutable(path, _serialize_payload(payload))
         return path.as_uri()
 
 
@@ -196,9 +187,7 @@ class S3RawStore:
             or _env_first("EVIDPLANE_S3_REGION", "AWS_DEFAULT_REGION")
             or "cn-hangzhou"
         )
-        raw_prefix = (
-            prefix if prefix is not None else _env_first("EVIDPLANE_S3_PREFIX")
-        )
+        raw_prefix = prefix if prefix is not None else _env_first("EVIDPLANE_S3_PREFIX")
         self.prefix = (raw_prefix or "evidplane").strip().strip("/")
         self.root = f"s3://{self.bucket}/{self.prefix}"
         self._operator = operator
@@ -238,11 +227,30 @@ class S3RawStore:
         digest: str | None = None,
     ) -> str:
         yyyy, mm, _when = _yyyy_mm(when)
-        safe = f"{_safe_item_id(item_id)}/{digest}" if kind == "raw" else _safe_component(item_id)
+        safe = (
+            f"{_safe_item_id(item_id)}/{digest}"
+            if kind == "raw"
+            else _safe_component(item_id)
+        )
         return f"{self.prefix}/sources/{_safe_component(connector_id)}/{kind}/{yyyy}/{mm}/{safe}.json"
 
     def _uri_for(self, key: str) -> str:
         return f"s3://{self.bucket}/{key}"
+
+    def read(self, uri: str, digest: str) -> bytes:
+        """Read an object within this configured bucket and verify its bytes."""
+        parts = urlsplit(uri)
+        key = unquote(parts.path).lstrip("/")
+        if (
+            parts.scheme != "s3"
+            or parts.netloc != self.bucket
+            or parts.query
+            or parts.fragment
+            or not key.startswith(f"{self.prefix}/sources/")
+            or any(part in ("", ".", "..") for part in key.split("/"))
+        ):
+            raise ValueError("raw URI is outside the selected S3 prefix")
+        return raw_objects.verify_bytes(bytes(self._get_operator().read(key)), digest)
 
     def write(
         self,
@@ -254,6 +262,7 @@ class S3RawStore:
     ) -> tuple[str, str]:
         data = _serialize_payload(payload)
         digest = hashlib.sha256(data).hexdigest()
+        raw_objects.verify_bytes(data, digest)
         key = self._key_for(connector_id, item_id, when=when, kind="raw", digest=digest)
         uri = self._uri_for(key)
         operator = self._get_operator()
@@ -261,12 +270,17 @@ class S3RawStore:
 
         try:
             operator.write(
-                key, data, content_type="application/json",
-                user_metadata={"sha256": digest}, if_not_exists=True,
+                key,
+                data,
+                content_type="application/json",
+                user_metadata={"sha256": digest},
+                if_not_exists=True,
             )
         except (AlreadyExists, ConditionNotMatch):
             if operator.read(key) != data:
-                raise ValueError("existing raw object failed content verification")
+                raise ValueError(
+                    "existing raw object is corrupt: content verification failed"
+                )
         # Unsupported conditional writes fail closed; no overwrite fallback.
         return digest, uri
 
@@ -282,7 +296,9 @@ class S3RawStore:
         key = self._key_for(connector_id, name, when=when, kind="errors")
         operator = self._get_operator()
         operator.write(
-            key, data, content_type="application/json",
+            key,
+            data,
+            content_type="application/json",
             user_metadata={"sha256": hashlib.sha256(data).hexdigest()},
         )
         return self._uri_for(key)

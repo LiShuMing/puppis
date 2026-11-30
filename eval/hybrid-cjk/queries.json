@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "label_scope": "synthetic_only",
+  "queries": [
+    {
+      "id": "bare-aggregate",
+      "category": "chinese",
+      "question": "分组聚合应该如何验证",
+      "relevance": {
+        "aggregate": 3
+      }
+    },
+    {
+      "id": "bare-refresh",
+      "category": "chinese",
+      "question": "之前关于增量刷新的资料有哪些",
+      "relevance": {
+        "refresh": 3,
+        "notion-refresh": 2
+      }
+    },
+    {
+      "id": "two-character",
+      "category": "chinese",
+      "question": "缓存怎么起作用",
+      "relevance": {
+        "cache": 3
+      }
+    },
+    {
+      "id": "source-filter",
+      "category": "filter",
+      "question": "之前关于增量刷新的资料有哪些",
+      "source": "notion",
+      "relevance": {
+        "notion-refresh": 3
+      }
+    },
+    {
+      "id": "full-identifier",
+      "category": "identifier",
+      "question": "SQLTask_Case17",
+      "relevance": {
+        "identifier-exact": 3,
+        "identifier-prose": 1
+      },
+      "forbidden_ids": [
+        "identifier-near",
+        "identifier-suffix"
+      ]
+    },
+    {
+      "id": "identifier-and-prose",
+      "category": "identifier",
+      "question": "查找SQLTask_Case17的资料",
+      "relevance": {
+        "identifier-exact": 3,
+        "identifier-prose": 1
+      },
+      "forbidden_ids": [
+        "identifier-near",
+        "identifier-suffix"
+      ]
+    },
+    {
+      "id": "unknown-identifier",
+      "category": "identifier",
+      "question": "SQLTask_Case1",
+      "relevance": {},
+      "expect_empty": true
+    },
+    {
+      "id": "unknown-topic",
+      "category": "negative",
+      "question": "火星采矿是否讨论过",
+      "relevance": {},
+      "expect_empty": true
+    },
+    {
+      "id": "synonym",
+      "category": "synonym",
+      "question": "如何避免重复访问硬盘",
+      "relevance": {
+        "cache": 3
+      }
+    },
+    {
+      "id": "negation",
+      "category": "negation",
+      "question": "哪些方案不支持回滚",
+      "relevance": {
+        "rollback-no": 3
+      },
+      "forbidden_ids": [
+        "rollback-yes"
+      ]
+    },
+    {
+      "id": "relative-time",
+      "category": "time",
+      "question": "昨天关于增量刷新有哪些讨论",
+      "relevance": {},
+      "expect_empty": true
+    },
+    {
+      "id": "explicit-time-filter",
+      "category": "filter",
+      "question": "增量刷新",
+      "since_days": 0,
+      "relevance": {},
+      "expect_empty": true
+    }
+  ]
+}

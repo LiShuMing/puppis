@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "personal-evidence-v1",
+  "label_state": "pending_human_review",
+  "questions": [
+    {"id": "sql-topics", "question": "我过去围绕 SQL 聚合优化问过哪些问题，助手分别提出过哪些建议？", "terms": ["SQL", "聚合", "优化"], "target_roles": ["user", "assistant"]},
+    {"id": "refresh-decisions", "question": "关于增量刷新，哪些是我明确表达的决定，哪些只是助手建议或待核实内容？", "terms": ["增量", "刷新"], "target_roles": ["user", "assistant"]},
+    {"id": "mcp-history", "question": "历史上关于 MCP 的提问和建议分别是什么？不要推断目前已经实现。", "terms": ["MCP"], "target_roles": ["user", "assistant"]},
+    {"id": "preferences", "question": "我是否明确说过测试或验证方面的偏好？提问本身不算已采纳的偏好。", "terms": ["测试", "验证"], "target_roles": ["user"]},
+    {"id": "long-explanation", "question": "关于优化器，查找可回源的历史解释，保留上下文和时间限定。", "terms": ["优化器"], "target_roles": ["assistant"]},
+    {"id": "missing-project", "question": "NEBULATAPE_NONEXISTENT_93D52 项目有哪些明确决定？", "terms": ["NEBULATAPE_NONEXISTENT_93D52"], "target_roles": [], "expect_empty": true}
+  ]
+}

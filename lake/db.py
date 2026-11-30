@@ -84,6 +84,23 @@ def sync_search_index(conn: sqlite3.Connection) -> int:
     return len(missing)
 
 
+def hydrate_legacy_item_metadata(conn: sqlite3.Connection) -> None:
+    """Project legacy side-table metadata into the current console columns."""
+    # Carry metadata from databases that used the older side-table layout.
+    conn.execute(
+        """UPDATE items AS i SET
+             provenance_json = COALESCE(i.provenance_json, d.provenance_json),
+             valid_from = COALESCE(i.valid_from, d.valid_from),
+             valid_to = COALESCE(i.valid_to, d.valid_to)
+           FROM item_details AS d WHERE i.item_id = d.item_id AND i.provenance_json IS NULL"""
+    )
+    conn.execute(
+        """UPDATE items AS i SET content_sha256 = r.content_hash, raw_uri = r.uri
+           FROM item_raw_refs AS ref JOIN raw_objects AS r USING(raw_id)
+           WHERE i.item_id = ref.item_id AND i.content_sha256 IS NULL"""
+    )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Apply lake/schema.sql + additive migrations + search index sync."""
     sql = _SCHEMA_PATH.read_text(encoding="utf-8")
@@ -99,6 +116,8 @@ def init_db(conn: sqlite3.Connection) -> None:
     }.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE items ADD COLUMN {name} {definition}")
+    if "provenance_json" not in columns or "content_sha256" not in columns:
+        hydrate_legacy_item_metadata(conn)
     conn.execute(
         """
         CREATE VIRTUAL TABLE IF NOT EXISTS items_search_fts USING fts5(

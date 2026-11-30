@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic retrieval witnesses, containing no private chat data.",
+  "items": [
+    {"id": "sql-user", "role": "user", "conversation": "sql", "sequence": 0, "title": "SQL 聚合", "text": "请解释优化器如何处理 SQL 聚合。"},
+    {"id": "sql-assistant", "role": "assistant", "conversation": "sql", "sequence": 1, "title": "SQL 聚合", "text": "建议先验证分组聚合改写的等价性，再比较 SQL 执行计划。"},
+    {"id": "refresh", "role": "user", "conversation": "refresh", "sequence": 0, "title": "增量刷新", "text": "我选择增量刷新，并保留全量刷新作为回退。"},
+    {"id": "identifier", "role": "user", "conversation": "identifier", "sequence": 0, "title": "SQLTask_Case17", "text": "SQLTask_Case17 是这个合成用例的完整标识符。"},
+    {"id": "long", "role": "user", "conversation": "long", "sequence": 0, "title": "多主题长消息", "repeat_prefix": {"text": "聚合只是开头的背景，这一段没有刷新结论。背景材料。", "count": 110}, "text": "目标结论：聚合与刷新需要一起验证，先确认等价性，再测试增量状态。"},
+    {"id": "unicode", "role": "user", "conversation": "unicode", "sequence": 0, "title": "Unicode offsets", "text": "Straße Straße Straße：OffsetProbe 是需要回读的原始字符串。"},
+    {"id": "calendar", "role": "user", "conversation": "calendar", "sequence": 0, "title": "提醒", "text": "明天有日历提醒。"},
+    {"id": "notion", "connector": "notion", "role": "user", "conversation": "notion", "sequence": 0, "title": "其他来源", "text": "来自 Notion 的 SQL 聚合资料。"}
+  ]
+}

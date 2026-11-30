@@ -58,6 +58,10 @@ def test_key_uri_and_idempotency():
     assert len(operator.writes) == 2
     assert operator.writes[-1][2]["user_metadata"] == {"sha256": changed_digest}
     assert operator.read(key) == b'{"a":1}'
+    assert store.read(uri, digest) == b'{"a":1}'
+    assert store.read(changed_uri, changed_digest) == b'{"a":2}'
+    with pytest.raises(ValueError, match="outside"):
+        store.read(uri.replace("custom/", "outside/"), digest)
 
 
 def test_error_key():

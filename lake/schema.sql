@@ -36,6 +36,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
   title, body, content='items', content_rowid='rowid'
 );
 
+-- Additive metadata storage keeps legacy items/provenance readers compatible.
+CREATE TABLE IF NOT EXISTS item_details (
+  item_id         TEXT PRIMARY KEY REFERENCES items(item_id) ON DELETE CASCADE,
+  provenance_json TEXT NOT NULL,
+  valid_from      TEXT,
+  valid_to        TEXT
+);
+
+-- New imports bind the current row to an exact raw object. Legacy rows are not
+-- guessed: an explicit reimport is required before a complete recovery export.
+CREATE TABLE IF NOT EXISTS item_raw_refs (
+  item_id TEXT PRIMARY KEY REFERENCES items(item_id) ON DELETE CASCADE,
+  raw_id TEXT NOT NULL REFERENCES raw_objects(raw_id)
+);
+
+CREATE TABLE IF NOT EXISTS item_versions (
+  item_id TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+  version_sha256 TEXT NOT NULL,
+  raw_id TEXT NOT NULL REFERENCES raw_objects(raw_id),
+  evidence_json TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY(item_id, version_sha256)
+);
+
 -- Keep FTS5 external-content index in sync with items.
 CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
   INSERT INTO items_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);

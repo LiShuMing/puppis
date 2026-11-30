@@ -46,9 +46,10 @@ python scripts/ingest_notion.py --fixture --smoke-pack
 | `CALENDAR_ICS_PATH` | ICS 模式 | 本地 `.ics` |
 | `CALENDAR_ICS_URL` | ICS 模式 | 公开/授权 ICS URL |
 | `GOOGLE_CALENDAR_ICS_PATH` | 同上别名 | — |
-| `GOOGLE_CALENDAR_CREDENTIALS` | API（**未实现**） | OAuth client JSON 路径；TODO |
-| `GOOGLE_APPLICATION_CREDENTIALS` | API（**未实现**） | 服务账号；TODO |
-| `GOOGLE_CALENDAR_ID` | API（**未实现**） | 日历 id；TODO |
+| `GOOGLE_CALENDAR_CREDENTIALS` | API（与TOKEN二选一） | 已有authorized_user JSON路径，含refresh_token/client_id/client_secret |
+| `GOOGLE_CALENDAR_TOKEN` | API（与CREDENTIALS二选一） | 已有访问令牌，仅用于只读GET |
+| `GOOGLE_CALENDAR_ID` | API | 必须明确选择日历id |
+| `CALENDAR_ICS_TIMEZONE` | 否，默认UTC | ICS浮动时间的默认时区，TZID优先 |
 
 离线 fixture：
 
@@ -56,7 +57,12 @@ python scripts/ingest_notion.py --fixture --smoke-pack
 python scripts/ingest_calendar.py --fixture --smoke-pack
 ```
 
-API 模式目前会 `CalendarConfigError` 并提示用 fixture/ICS；OAuth 留待有 Google 凭据后补。
+API只调用events.list，不交互授权、不写凭据文件，也不支持服务账号签名。
+health只检查本地配置就绪，不证明远端鉴权。建议使用calendar.events.readonly授权范围。
+`--resume` 读取已提交syncToken，不能同时指定--since/fixture/ICS；410失败要求显式完整重拉。
+只有显式取消事件被逻辑删除，缺席不等于删除；重复事件的展开尚不支持。
+Notion的--resume使用已提交编辑时间，inclusive重拉边界，重复输入保持幂等。
+两脚本都可用--source-id明确区分不同源，游标随本批数据同事务提交。
 
 ## 狗粮最短路径（无云凭证）
 
@@ -67,3 +73,9 @@ cd /workspace/puppis
 .venv/bin/python scripts/ingest_calendar.py --fixture --smoke-pack
 .venv/bin/python scripts/smoke_l0_quality.py   # 幂等/错误路径/pack 预算/MCP 质量门（独立临时 DB，不碰 EVIDPLANE_DB）
 ```
+
+## 本地语义检索的独立配置
+
+`EVIDPLANE_SEMANTIC`、`EVIDPLANE_MODEL_DIR`、`EVIDPLANE_VECTOR_INDEX`、
+`EVIDPLANE_EMBEDDING_PYTHON`控制可选离线编码与独立向量索引；它们不使用LLM密钥。
+阈值、重排、影子与私有事件说明见[本地语义检索](local-semantic-search.md)。

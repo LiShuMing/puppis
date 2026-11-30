@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "label_scope": "synthetic_only",
+  "queries": [
+    {"id": "mixed", "question": "SQL 聚合", "terms": ["SQL", "聚合"], "relevance": {"sql-user": 2, "sql-assistant": 2, "notion": 2, "long": 1}},
+    {"id": "chinese", "question": "增量刷新", "terms": ["增量", "刷新"], "relevance": {"refresh": 2, "long": 1}},
+    {"id": "identifier", "question": "SQLTask_Case17", "terms": ["SQLTask_Case17"], "relevance": {"identifier": 2}},
+    {"id": "late-passage", "question": "聚合与刷新一起验证", "terms": ["聚合", "刷新", "等价性"], "relevance": {"long": 2, "refresh": 1, "sql-assistant": 1, "sql-user": 1, "notion": 1}, "required_quotes": {"long": "目标结论：聚合与刷新需要一起验证，先确认等价性，再测试增量状态。"}},
+    {"id": "source-filter", "question": "SQL 聚合", "terms": ["SQL", "聚合"], "source": "notion", "relevance": {"notion": 2}},
+    {"id": "user-context", "question": "分组聚合改写", "terms": ["分组聚合", "等价性"], "relevance": {"sql-assistant": 2, "sql-user": 1, "long": 1}},
+    {"id": "unicode", "question": "OffsetProbe", "terms": ["OffsetProbe"], "relevance": {"unicode": 2}, "required_quotes": {"unicode": "OffsetProbe 是需要回读的原始字符串。"}},
+    {"id": "missing", "question": "ABSENT_HYBRID_98473", "terms": ["ABSENT_HYBRID_98473"], "relevance": {}, "expect_empty": true}
+  ]
+}
