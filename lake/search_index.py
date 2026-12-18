@@ -5,21 +5,19 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from norma.context import make_excerpt
+from norma.context import strip_frontmatter as _norma_strip_frontmatter
 from norma.retrieval import normalize_cjk_for_fts
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff]+")
 _TOKEN_RUN_RE = re.compile(r"[\u3400-\u9fff]+|[0-9A-Za-z]+")
-_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 
 
 def strip_frontmatter(text: str) -> str:
-    """Remove a leading YAML frontmatter block if present."""
-    if not text:
-        return ""
-    stripped = _FRONTMATTER_RE.sub("", text, count=1)
-    return stripped.lstrip("\r\n")
+    """Remove a leading YAML frontmatter block if present via ``norma.context``."""
+    return _norma_strip_frontmatter(text)
 
 
 def normalize_for_fts(text: str | None) -> str:
@@ -89,33 +87,8 @@ def extract_query_terms(q: str | None) -> list[str]:
 
 
 def make_snippet(body: str | None, query: str | None = None, max_chars: int = 180) -> str:
-    """Create a plain-text contextual excerpt centered around query hits."""
-    clean = strip_frontmatter(body or "")
-    if not clean:
-        return ""
-    flat = re.sub(r"\s+", " ", clean).strip()
-    if not flat:
-        return ""
-    if len(flat) <= max_chars:
-        return flat
-    terms = extract_query_terms(query)
-    if terms:
-        lower_flat = flat.lower()
-        best_pos: int | None = None
-        for term in terms:
-            pos = lower_flat.find(term.lower())
-            if pos != -1 and (best_pos is None or pos < best_pos):
-                best_pos = pos
-        if best_pos is not None:
-            lead = max(0, best_pos - 48)
-            end = min(len(flat), lead + max_chars)
-            if end - lead < max_chars:
-                lead = max(0, end - max_chars)
-            excerpt = flat[lead:end].strip()
-            prefix = "…" if lead > 0 else ""
-            suffix = "…" if end < len(flat) else ""
-            return f"{prefix}{excerpt}{suffix}"
-    return flat[: max_chars - 1].rstrip() + "…"
+    """Create a plain-text contextual excerpt centered around query hits via ``norma``."""
+    return make_excerpt(body or "", query or "", max_chars=max_chars)
 
 
 def split_markdown_sections(text: str) -> list[dict[str, Any]]:

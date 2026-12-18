@@ -73,3 +73,4 @@
   - AC-1：`.venv/bin/python scripts/check_architecture.py` → `Architecture OK (46 Python files)`。
   - AC-2 & AC-3：`.venv/bin/python -m pytest --basetemp=/dev/shm/pytest-puppis tests/test_norma_integration.py tests/test_architecture.py tests/test_vector_index.py tests/test_chinese_search.py tests/test_search_and_pack.py tests/test_reranking_events.py tests/test_console.py -v` → **74 passed**；`ruff check` 0 错误；`git diff --check` 通过。
 - **未解决限制**：全仓其余与连接器/Playwright 相关的测试未在本次运行；`norma` 远端私有仓尚待在 GitHub 创建后再完成远端拉取。
+- **增量去重补充（2026-12-18）**：进一步将 `lake/ranking.py` 委托至 `norma.retrieval.fuse_channels`、`lake/search_index.py` 的 `strip_frontmatter`/`make_snippet` 委托至 `norma.context`、`analysis/redaction.py` 委托至 `norma.security.Redactor`，并在 `tests/test_norma_integration.py` 补充回归覆盖。

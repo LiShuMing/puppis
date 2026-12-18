@@ -7,7 +7,8 @@ import sqlite3
 import pytest
 from norma.retrieval import normalize_cjk_for_fts
 
-from lake import db, search_index, vector_index
+from analysis.redaction import redact
+from lake import db, ranking, search_index, vector_index
 
 
 def test_connect_applies_norma_pragmas(tmp_path):
@@ -46,3 +47,17 @@ def test_vector_normalize_preserves_value_error_contract():
     for bad in ([], [0.0, 0.0], [float("nan"), 1.0], [True, 1.0]):
         with pytest.raises(ValueError):
             vector_index.normalize(bad)
+
+
+def test_ranking_snippet_and_redaction_delegate_to_norma():
+    fused = ranking.fuse_rankings({"fts": ["a", "b", "a"], "vec": ["b", "c"]})
+    assert next(iter(fused.keys())) == "b"
+    assert fused["a"]["channels"]["fts"]["rank"] == 1
+
+    snippet = search_index.make_snippet("---\ntitle: t\n---\n\nAlpha 增量刷新说明", "增量刷新", 24)
+    assert "增量刷新" in snippet
+    assert "---" not in snippet
+
+    masked = redact("Bearer tok_secret_1234567890", secret="exact-val")
+    assert "tok_secret_1234567890" not in masked
+    assert "[REDACTED_SECRET]" in masked
