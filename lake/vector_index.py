@@ -5,11 +5,17 @@ from __future__ import annotations
 import math
 import os
 import sqlite3
-import struct
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from norma.core import (
+    VectorDimensionError,
+    VectorValidationError,
+    normalize_unit_vector,
+)
+from norma.retrieval import pack_f32, unpack_f32
 
 from lake import chunk_index
 
@@ -33,15 +39,11 @@ class VectorQuery:
 
 
 def normalize(values: list[float] | tuple[float, ...]) -> tuple[float, ...]:
-    """Validate finite dimensions and return a unit vector."""
-    if not 1 <= len(values) <= 1024 or any(
-        type(v) not in (int, float) or not math.isfinite(v) for v in values
-    ):
-        raise ValueError("vector must have 1..1024 finite dimensions")
-    norm = math.sqrt(sum(v * v for v in values))
-    if not math.isfinite(norm) or norm < 1e-12:
-        raise ValueError("zero vector")
-    return tuple(v / norm for v in values)
+    """Validate finite dimensions and return a unit vector via ``norma``."""
+    try:
+        return normalize_unit_vector(values, max_dimension=1024)
+    except VectorValidationError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def write_index(
@@ -78,7 +80,7 @@ def write_index(
                         c["chunk_id"],
                         c["item_id"],
                         c["version_sha256"],
-                        struct.pack(f"<{dimensions}f", *v),
+                        pack_f32(v),
                     )
                     for c, v in zip(chunks, normalized)
                 ],
@@ -132,9 +134,12 @@ def candidates(
     values = normalize(query.values)
 
     def cosine(blob: bytes) -> float:
-        if time.monotonic() > deadline or len(blob) != dimensions * 4:
+        if time.monotonic() > deadline:
             raise ValueError("vector deadline or dimension violation")
-        vector = struct.unpack(f"<{dimensions}f", blob)
+        try:
+            vector = unpack_f32(blob, dimensions)
+        except VectorDimensionError as exc:
+            raise ValueError("vector deadline or dimension violation") from exc
         if any(not math.isfinite(v) for v in vector):
             raise ValueError("nonfinite stored vector")
         if abs(sum(v * v for v in vector) - 1) > 0.001:

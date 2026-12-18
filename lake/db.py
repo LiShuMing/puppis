@@ -6,6 +6,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+from norma.storage import SQLiteBackend, SQLiteConfig, configure_sqlite_connection
+
 from lake.search_index import normalize_for_fts
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +25,21 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(db_path) if db_path else default_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    return configure_sqlite_connection(
+        conn,
+        SQLiteConfig(path=path, wal_mode=False),
+    )
+
+
+def open_backend(
+    db_path: Path | str | None = None,
+    *,
+    read_only: bool = False,
+    wal_mode: bool = True,
+) -> SQLiteBackend:
+    """Open a thread-safe :class:`norma.storage.SQLiteBackend` for the Evidence lake."""
+    path = Path(db_path) if db_path else default_db_path()
+    return SQLiteBackend(SQLiteConfig(path=path, read_only=read_only, wal_mode=wal_mode))
 
 
 def upsert_search_row(

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from norma.retrieval import normalize_cjk_for_fts
+
 _CJK_RE = re.compile(r"[\u3400-\u9fff]+")
 _TOKEN_RUN_RE = re.compile(r"[\u3400-\u9fff]+|[0-9A-Za-z]+")
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", re.DOTALL)
@@ -21,26 +23,8 @@ def strip_frontmatter(text: str) -> str:
 
 
 def normalize_for_fts(text: str | None) -> str:
-    """Convert mixed CJK/ASCII text into unicode61-indexable tokens.
-
-    - ASCII/digit runs stay intact (lowercased).
-    - CJK runs of length >= 2 emit overlapping bigrams so 2-char and multi-char
-      Chinese terms match natively in FTS5 with BM25 ranking.
-    - Single CJK characters emit as 1-char tokens.
-    """
-    if not text:
-        return ""
-    tokens: list[str] = []
-    for match in _TOKEN_RUN_RE.finditer(text):
-        run = match.group(0)
-        if _CJK_RE.fullmatch(run):
-            if len(run) == 1:
-                tokens.append(run)
-            else:
-                tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
-        else:
-            tokens.append(run.lower())
-    return " ".join(tokens)
+    """Convert mixed CJK/ASCII text into unicode61-indexable tokens via ``norma``."""
+    return normalize_cjk_for_fts(text, mode="bigram")
 
 
 def build_search_predicates(q: str) -> tuple[str | None, list[str]]:
