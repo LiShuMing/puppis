@@ -61,3 +61,25 @@ def test_ranking_snippet_and_redaction_delegate_to_norma():
     masked = redact("Bearer tok_secret_1234567890", secret="exact-val")
     assert "tok_secret_1234567890" not in masked
     assert "[REDACTED_SECRET]" in masked
+
+
+def test_query_token_estimate_and_rerank_dedup_delegate_to_norma():
+    from norma.context import estimate_tokens
+
+    from lake import query, reranking
+
+    sample = "混合 CJK 与 ASCII 文本 token 预算 12345"
+    assert query._estimate_tokens(sample) == estimate_tokens(sample)
+    assert query._estimate_tokens(query._trim_to_budget(sample, 6)) <= 6
+
+    row = {
+        "provenance_json": '{"conversation_id": "c1", "author_role": "user"}',
+        "source_body_length": 5,
+        "body": "hello",
+        "source_title_length": 1,
+        "title": "t",
+        "connector_id": "chat",
+        "captured_at": "2026-12-19T00:00:00Z",
+    }
+    kept, dups = reranking.deduplicate(["a", "b"], {"a": row, "b": row})
+    assert kept == ["a"] and dups == {"b": "a"}

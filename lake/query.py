@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-from lake.retrieval import read_entry as read_entry
-from lake.retrieval import retrieve as retrieve
+from norma.context import ContextItem, ContextPacker
+from norma.context import estimate_tokens as _norma_estimate_tokens
+
 from lake.read_db import open_snapshot
+from lake.retrieval import read_entry, retrieve  # noqa: F401
 from lake.search_index import (
     build_search_predicates,
     extract_query_terms,
@@ -51,9 +52,8 @@ def _since_cutoff(since_days: int | None) -> datetime | None:
 
 
 def _estimate_tokens(text: str) -> int:
-    if not text:
-        return 0
-    return max(1, (len(text) + _CHARS_PER_TOKEN - 1) // _CHARS_PER_TOKEN)
+    """Delegate CJK+ASCII token estimation to ``norma.context.estimate_tokens``."""
+    return _norma_estimate_tokens(text)
 
 
 def _provenance(row: sqlite3.Row) -> dict[str, Any]:
@@ -255,16 +255,22 @@ def get(item_id: str, *, db_path: str | None = None) -> dict[str, Any]:
 
 
 def _trim_to_budget(text: str, budget: int) -> str:
-    """Hard-trim text so _estimate_tokens(text) <= budget."""
-    if budget <= 0:
+    """Hard-trim text via binary search so _estimate_tokens(text) <= budget."""
+    if budget <= 0 or not text:
         return ""
     if _estimate_tokens(text) <= budget:
         return text
-    max_chars = max(0, budget * _CHARS_PER_TOKEN)
-    trimmed = text[:max_chars]
-    while trimmed and _estimate_tokens(trimmed) > budget:
-        trimmed = trimmed[: max(0, len(trimmed) - _CHARS_PER_TOKEN)]
-    return trimmed
+    lo, hi = 0, min(len(text), budget * _CHARS_PER_TOKEN)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = text[:mid]
+        if _estimate_tokens(candidate) <= budget:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
 
 
 def _select_pack_excerpt(
@@ -399,53 +405,67 @@ def pack_work(
         body_parts = [header]
 
         per_item_char_cap = 1600 if (q and q.strip()) else 600
-        for row in rows:
-            if cutoff is not None and _parse_ts(row["captured_at"]) < cutoff:
-                continue
-            remain = budget - used
-            if remain <= 0:
-                break
-            prov = _provenance(row)
-            col = _row_collection(row, prov)
-            title = row["title"] or row["item_id"]
-            excerpt, matched_section = _select_pack_excerpt(
-                row["body"] or "",
-                query=q,
-                max_chars=per_item_char_cap,
-            )
-            meta_bits = [f"source: `{row['connector_id']}`", f"kind: `{row['kind']}`"]
-            if col:
-                meta_bits.append(f"collection: `{col}`")
-            meta_bits.append(f"at: {row['captured_at']}")
-            loc = row["source_url"] or prov.get("rel_path") or "(none)"
-            block = (
-                f"## [{row['item_id']}] {title}\n"
-                f"- {' · '.join(meta_bits)}\n"
-                f"- source_ref: {loc}\n\n"
-                f"{excerpt}\n\n"
-            )
-            cost = _estimate_tokens(block)
-            if cost > remain:
-                if selected:
-                    break
-                block = _trim_to_budget(block, remain)
-                cost = _estimate_tokens(block)
-                if cost == 0 or cost > remain:
-                    break
-            body_parts.append(block)
-            used += cost
-            selected.append(_row_to_meta(row, query=q))
-            cite: dict[str, Any] = {
-                "item_id": row["item_id"],
-                "title": title,
-                "url": row["source_url"],
-                "connector_id": row["connector_id"],
-                "captured_at": row["captured_at"],
-                "demo": bool(prov.get("demo", False)),
-                "collection": col,
-                "section": matched_section,
-            }
-            cites.append(cite)
+        remain_budget = max(0, budget - used)
+        if remain_budget > 0:
+            pack_candidates: list[ContextItem] = []
+            meta_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+            for row in rows:
+                if cutoff is not None and _parse_ts(row["captured_at"]) < cutoff:
+                    continue
+                prov = _provenance(row)
+                col = _row_collection(row, prov)
+                title = row["title"] or row["item_id"]
+                excerpt, matched_section = _select_pack_excerpt(
+                    row["body"] or "",
+                    query=q,
+                    max_chars=per_item_char_cap,
+                )
+                meta_bits = [f"source: `{row['connector_id']}`", f"kind: `{row['kind']}`"]
+                if col:
+                    meta_bits.append(f"collection: `{col}`")
+                meta_bits.append(f"at: {row['captured_at']}")
+                loc = row["source_url"] or prov.get("rel_path") or "(none)"
+                block = (
+                    f"## [{row['item_id']}] {title}\n"
+                    f"- {' · '.join(meta_bits)}\n"
+                    f"- source_ref: {loc}\n\n"
+                    f"{excerpt}\n\n"
+                )
+                item_id = str(row["item_id"])
+                pack_candidates.append(
+                    ContextItem(
+                        item_id=item_id,
+                        text=block,
+                        title=title,
+                        source_uri=loc,
+                    )
+                )
+                meta_by_id[item_id] = (
+                    _row_to_meta(row, query=q),
+                    {
+                        "item_id": item_id,
+                        "title": title,
+                        "url": row["source_url"],
+                        "connector_id": row["connector_id"],
+                        "captured_at": row["captured_at"],
+                        "demo": bool(prov.get("demo", False)),
+                        "collection": col,
+                        "section": matched_section,
+                    },
+                )
+
+            if pack_candidates:
+                packed = ContextPacker(
+                    budget_tokens=remain_budget,
+                    max_chars=max(1, remain_budget * _CHARS_PER_TOKEN * 2),
+                    allow_item_truncation=True,
+                    min_truncated_chars=24,
+                ).pack(pack_candidates, sort_by_score=False)
+                for packed_item in packed.items:
+                    body_parts.append(packed_item.text)
+                    row_meta, cite = meta_by_id[packed_item.item_id]
+                    selected.append(row_meta)
+                    cites.append(cite)
 
         text = "".join(body_parts)
         if not selected:

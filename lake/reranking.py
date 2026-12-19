@@ -2,15 +2,37 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
+
+from norma.blobs import sha256_bytes
+from norma.retrieval import GuardedReranker, RerankCandidate
+
+
+class _PrecomputedScoreReranker:
+    """Thin Norma Reranker adapter backed by SQLite vector cosine scores."""
+
+    def __init__(self, scores: dict[str, float]) -> None:
+        self._scores = scores
+
+    def score(
+        self,
+        query: str,
+        candidates: Sequence[RerankCandidate],
+    ) -> Sequence[tuple[str, float]]:
+        del query
+        return [
+            (cand.doc_id, float(self._scores[cand.doc_id]))
+            for cand in candidates
+            if cand.doc_id in self._scores
+        ]
 
 
 def rerank(
     conn: sqlite3.Connection, ordered: list[str], *, limit: int, threshold: float
 ) -> tuple[list[str], dict]:
-    """Rerank a fixed RRF prefix with the already validated vector cosine UDF.
+    """Rerank a fixed RRF prefix with the validated vector cosine UDF via ``GuardedReranker``.
 
     Missing encodings keep their relative lexical order after scored candidates.
     The SQL only touches current chunks; no new evidence ID can enter the pool.
@@ -33,11 +55,21 @@ def rerank(
             pool,
         ).fetchall()
     )
+    candidates = [
+        RerankCandidate(doc_id=key, text="", base_score=-2.0) for key in pool
+    ]
+    outcome = GuardedReranker(
+        _PrecomputedScoreReranker(scores),
+        max_pool_size=len(pool),
+        preserve_pool=True,
+        fallback_on_error=False,
+    ).rerank("", candidates, limit=len(pool))
+
     positions = {key: n for n, key in enumerate(pool)}
+    ranked = [item.doc_id for item in outcome.results]
     # A recall threshold is not a relevance classifier. In particular, code
     # identifiers can have low cosine scores despite exact literal evidence.
     # Keep the entire fixed pool, preserving RRF order for near-tied scores.
-    ranked = sorted(pool, key=lambda k: (-scores.get(k, -2), positions[k]))
     selected, group = [], []
     anchor = None
     for key in ranked:
@@ -87,7 +119,7 @@ def deduplicate(ordered: list[str], ranked: dict) -> tuple[list[str], dict[str, 
             row["connector_id"],
             row["captured_at"],
             row["title"],
-            hashlib.sha256(row["body"].encode()).hexdigest(),
+            sha256_bytes(row["body"].encode()),
         )
         if identity in seen:
             duplicates[key] = seen[identity]

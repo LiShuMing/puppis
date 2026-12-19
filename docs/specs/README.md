@@ -15,6 +15,7 @@
 | [0009](0009-console-reading-layout.md) | 工作台版式与正文排版 | done | 四页导航、按需筛选及 Markdown 阅读 |
 | [0010](0010-mobile-review-and-sources.md) | 手机阅读回查与资料目录配置 | done | 移动操作复核、配置文件及增量接入 |
 | [0011](0011-adopt-norma-storage-primitives.md) | 试点接入 `norma` 公共存储与检索原语 | done | `lake/db.py`、`lake/search_index.py`、`lake/vector_index.py` 复用 `norma` |
+| [0012](0012-adopt-norma-reranker-and-packer.md) | 复用 `norma` 护栏重排器与上下文打包预算原语 | done | `lake/reranking.py`、`lake/query.py` 复用 `GuardedReranker`、`ContextPacker`、`estimate_tokens` |
 
 状态：`draft → approved → implementing → done`；`superseded` 必须链接替代 spec。`done` 只表示该次验收已完成，不能覆盖全项目遗留问题。
 
