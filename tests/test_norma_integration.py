@@ -5,10 +5,10 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from norma.retrieval import normalize_cjk_for_fts
+from norma.retrieval import fuse_channels, normalize_cjk_for_fts
+from norma.security import Redactor
 
-from analysis.redaction import redact
-from lake import db, ranking, search_index, vector_index
+from lake import db, search_index, vector_index
 
 
 def test_connect_applies_norma_pragmas(tmp_path):
@@ -49,17 +49,22 @@ def test_vector_normalize_preserves_value_error_contract():
             vector_index.normalize(bad)
 
 
-def test_ranking_snippet_and_redaction_delegate_to_norma():
-    fused = ranking.fuse_rankings({"fts": ["a", "b", "a"], "vec": ["b", "c"]})
+def test_ranking_snippet_and_redaction_use_norma_directly():
+    fused = {hit.doc_id: hit for hit in fuse_channels({"fts": ["a", "b", "a"], "vec": ["b", "c"]})}
     assert next(iter(fused.keys())) == "b"
-    assert fused["a"]["channels"]["fts"]["rank"] == 1
+    assert fused["a"].channel_ranks["fts"] == 1
 
     snippet = search_index.make_snippet("---\ntitle: t\n---\n\nAlpha 增量刷新说明", "增量刷新", 24)
     assert "增量刷新" in snippet
     assert "---" not in snippet
 
-    masked = redact("Bearer tok_secret_1234567890", secret="exact-val")
+    masked = Redactor().redact_text(
+        "Bearer tok_secret_1234567890 exact-val",
+        extra_secrets=("exact-val",),
+        replacement="[REDACTED_SECRET]",
+    )
     assert "tok_secret_1234567890" not in masked
+    assert "exact-val" not in masked
     assert "[REDACTED_SECRET]" in masked
 
 

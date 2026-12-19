@@ -8,11 +8,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from norma.security import Redactor
+
 from analysis.artifacts import write_json
-from analysis.redaction import redact
 from analysis.validation import check_answer
 from lake.evidence import snapshots
 from lake.knowledge_index import record_review
+
+_REDACTOR = Redactor()
+_SECRET_REPLACEMENT = "[REDACTED_SECRET]"
 
 
 def feedback(
@@ -102,7 +106,7 @@ def feedback(
         else None,
         "reviewer": reviewer,
         "reviewer_identity": "caller_supplied; not_authenticated",
-        "note": redact(note),
+        "note": _REDACTOR.redact_text(note, replacement=_SECRET_REPLACEMENT),
         "created_at": datetime.now(UTC).isoformat(),
         "effect": "reviewed_index_only; source_unchanged; semantics_remain_user_judgment",
         "retrieval_event_id": saved.get("evidence", {})

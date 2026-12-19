@@ -8,10 +8,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from norma.security import Redactor
 
 from analysis.artifacts import write_json
 from analysis.config import LLMConfig
-from analysis.redaction import redact
+
+_REDACTOR = Redactor()
 
 # One configured-model question shares this budget across planning, answering
 # and repair. Cache hits spend neither requests nor input characters.
@@ -97,7 +99,11 @@ class QAClient:
             OSError: Cache reading or writing fails. A completed request still
                 consumes the budget even when its cache write fails.
         """
-        user = redact(json.dumps(payload, ensure_ascii=False), self.config.api_key)
+        user = _REDACTOR.redact_text(
+            json.dumps(payload, ensure_ascii=False),
+            extra_secrets=(self.config.api_key,),
+            replacement="[REDACTED_SECRET]",
+        )
         body = {
             "model": self.config.model,
             "temperature": 0,
@@ -162,7 +168,13 @@ class QAClient:
         if choice.get("finish_reason") == "length":
             raise RuntimeError("model output truncated; not accepted")
         content = choice["message"]["content"]
-        parsed = json.loads(redact(content, self.config.api_key))
+        parsed = json.loads(
+            _REDACTOR.redact_text(
+                content,
+                extra_secrets=(self.config.api_key,),
+                replacement="[REDACTED_SECRET]",
+            )
+        )
         if not isinstance(parsed, dict):
             raise TypeError("model JSON must be an object")
         write_json(cache, parsed)

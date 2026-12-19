@@ -7,11 +7,11 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from norma.retrieval import fuse_channels
 
 from application.retrieval import retrieve_context
 from lake.passages import select_excerpt
 from lake.query import retrieve
-from lake.ranking import fuse_rankings
 from lake.search_config import SearchConfig
 from scripts.eval_hybrid import compare_runs, create_fixture, evaluate, ranking_metrics
 
@@ -26,11 +26,14 @@ def library(tmp_path):
 
 
 def test_rrf_counts_one_vote_per_channel_and_keeps_channels_explainable():
-    fused = fuse_rankings({"words": ["a", "a", "b"], "other": ["b", "a"]})
-    assert fused["a"]["score"] == pytest.approx(1 / 61 + 1 / 62)
-    assert fused["a"]["score"] == fused["b"]["score"]
-    assert fused["b"]["channels"]["words"]["rank"] == 2
-    assert fused["a"]["channels"]["other"]["rrf"] == pytest.approx(1 / 62)
+    fused = {
+        hit.doc_id: hit
+        for hit in fuse_channels({"words": ["a", "a", "b"], "other": ["b", "a"]}, rrf_k=60)
+    }
+    assert fused["a"].score == pytest.approx(1 / 61 + 1 / 62)
+    assert fused["a"].score == fused["b"].score
+    assert fused["b"].channel_ranks["words"] == 2
+    assert fused["a"].channel_contributions["other"] == pytest.approx(1 / 62)
 
 
 @pytest.mark.parametrize(

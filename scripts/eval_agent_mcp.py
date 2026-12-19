@@ -21,14 +21,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from norma.security import Redactor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from analysis.artifacts import write_json
 from analysis.config import load_config
-from analysis.redaction import redact
 from analysis.validation import check_answer
+
+_REDACTOR = Redactor()
 from connectors.base import PullRecord
 from lake.ingest import ingest_pull_records
 from lake.versioned_raw_store import VersionedLocalRawStore
@@ -118,7 +120,11 @@ class ModelProxy:
                 started = time.monotonic()
                 try:
                     body = json.loads(
-                        redact(self.rfile.read(size).decode(), config.api_key)
+                        _REDACTOR.redact_text(
+                            self.rfile.read(size).decode(),
+                            extra_secrets=(config.api_key,),
+                            replacement="[REDACTED_SECRET]",
+                        )
                     )
                     body["model"] = config.model
                     body["max_tokens"] = min(int(body.get("max_tokens", 1800)), 1800)
@@ -434,7 +440,16 @@ submit_answer 不接收新 findings；它只能保存刚才校验的结果。提
         if event.get("type") == "error":
             event_errors.append(event.get("error", {}).get("name", "agent_error"))
     final = "\n".join(text)
-    write_json(root / "answer.json", {"text": redact(final, config.api_key)})
+    write_json(
+        root / "answer.json",
+        {
+            "text": _REDACTOR.redact_text(
+                final,
+                extra_secrets=(config.api_key,),
+                replacement="[REDACTED_SECRET]",
+            )
+        },
+    )
     audits = (
         [json.loads(line) for line in audit.read_text().splitlines()]
         if audit.exists()

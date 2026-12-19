@@ -7,11 +7,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from norma.security import Redactor
+
 from analysis import qa
 from analysis.artifacts import write_json, write_text
 from analysis.config import load_config
 from analysis.qa import ANSWER_SYSTEM, QUERY_SYSTEM, REPAIR_SYSTEM, QAClient
-from analysis.redaction import redact
 from analysis.validation import check_answer
 from application import reviews
 from application.reports import render_run_report
@@ -23,6 +24,8 @@ from lake.search_config import SearchConfig
 
 # Keep the established CLI/MCP review entry point compatible.
 feedback = reviews.feedback
+_REDACTOR = Redactor()
+_SECRET_REPLACEMENT = "[REDACTED_SECRET]"
 
 
 def _persist_run(result: dict, root: Path) -> dict:
@@ -96,7 +99,12 @@ def record_agent_answer(
         result["gaps"].extend(g[:1000] for g in gaps[:6] if isinstance(g, str))
     if result["status"] == "validated":
         result["status"] = "answered"
-    result = json.loads(redact(json.dumps(result, ensure_ascii=False)))
+    result = json.loads(
+        _REDACTOR.redact_text(
+            json.dumps(result, ensure_ascii=False),
+            replacement=_SECRET_REPLACEMENT,
+        )
+    )
     # Redaction must never turn a saved placeholder into a supposedly valid quote.
     checked = check_answer(
         {"findings": result["findings"]}, result["evidence"]["items"]
@@ -309,7 +317,13 @@ def run(
                 config=search_config,
             )
             # Persist exactly the redacted evidence supplied to the answering model.
-            bundle = json.loads(redact(json.dumps(bundle, ensure_ascii=False), secret))
+            bundle = json.loads(
+                _REDACTOR.redact_text(
+                    json.dumps(bundle, ensure_ascii=False),
+                    extra_secrets=[secret] if secret else (),
+                    replacement=_SECRET_REPLACEMENT,
+                )
+            )
             result["evidence"] = bundle
             if not bundle["items"]:
                 result["status"] = "insufficient_evidence"
@@ -333,7 +347,18 @@ def run(
         finally:
             if client:
                 result["metering"] = client.stats()
-            result = json.loads(redact(json.dumps(result, ensure_ascii=False), secret))
+            result = json.loads(
+                _REDACTOR.redact_text(
+                    json.dumps(result, ensure_ascii=False),
+                    extra_secrets=[secret] if secret else (),
+                    replacement=_SECRET_REPLACEMENT,
+                )
+            )
     else:
-        result = json.loads(redact(json.dumps(result, ensure_ascii=False)))
+        result = json.loads(
+            _REDACTOR.redact_text(
+                json.dumps(result, ensure_ascii=False),
+                replacement=_SECRET_REPLACEMENT,
+            )
+        )
     return _persist_run(result, root)

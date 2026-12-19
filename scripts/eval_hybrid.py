@@ -238,7 +238,6 @@ def evaluate(
             name: digest(ROOT / name)
             for name in (
                 "lake/retrieval.py",
-                "lake/ranking.py",
                 "lake/passages.py",
                 "lake/search_config.py",
                 "scripts/eval_hybrid.py",

@@ -13,15 +13,26 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from norma.security import Redactor
 
-from analysis import artifacts, redaction
+from analysis import artifacts
 from analysis import config as model_config
 from lake.db import connect, init_db
+
+_REDACTOR = Redactor()
+
+
+def _redact(text: str, secret: str = "") -> str:
+    return _REDACTOR.redact_text(
+        text,
+        extra_secrets=(secret,) if secret else (),
+        replacement="[REDACTED_SECRET]",
+    )
+
 
 # Compatibility exports for existing batch-analysis callers.
 LLMConfig = model_config.LLMConfig
 load_config = model_config.load_config
-redact = redaction.redact
 write_json = artifacts.write_json
 
 PROMPT_VERSION = "chatgpt-evidence-v1"
@@ -93,7 +104,7 @@ def prepare_chunks(
     used = 0
     assistant_trimmed = 0
     for message in conv["messages"]:
-        text = redact(message["text"], secret)
+        text = _redact(message["text"], secret)
         if message["role"] == "assistant" and len(text) > 800:
             assistant_trimmed += 1
             text = text[:800]
@@ -124,7 +135,7 @@ def prepare_chunks(
     selected_ids = {m["item_id"] for chunk in selected for m in chunk}
     coverage = {
         "conversation_id": conv["conversation_id"],
-        "title": redact(conv["title"], secret),
+        "title": _redact(conv["title"], secret),
         "first_at": conv["first_at"],
         "total_messages": len(conv["messages"]),
         "selected_messages": len(selected_ids),
@@ -446,7 +457,7 @@ def run_pilot(
         state["status"] = "complete"
     except (RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
         state["status"] = "partial"
-        state["error"] = redact(str(exc), config.api_key)[:300]
+        state["error"] = _redact(str(exc), config.api_key)[:300]
         error = exc
     state.update(
         calls=client.calls,

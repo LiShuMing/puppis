@@ -29,7 +29,6 @@ def implementation_identity() -> str:
         "lake/query_constraints.py",
         "lake/query_analysis.py",
         "lake/passages.py",
-        "lake/ranking.py",
         "lake/chunk_index.py",
         "lake/vector_index.py",
         "lake/reranking.py",

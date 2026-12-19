@@ -6,18 +6,18 @@ import dataclasses
 import hashlib
 import json
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import pytest
+from norma.security import Redactor
 
 from analysis.chatgpt import (
     LLMConfig,
     ModelClient,
     load_config,
     prepare_chunks,
-    redact,
     run_pilot,
     validate_findings,
 )
@@ -95,7 +95,7 @@ def test_current_branch_and_nonvisible_exclusion(tmp_path):
     assert [r.provenance["source"] for r in records] == ["platform", "agent"]
     assert connector.stats["excluded_conversations"] == 1
     assert connector.issues[0]["reason"] == "missing_current_branch"
-    cutoff = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    cutoff = datetime(2025, 1, 1, tzinfo=UTC)
     assert connector.pull(cutoff) == []
 
 
@@ -146,7 +146,7 @@ def test_immutable_versions_and_full_provenance(tmp_path):
 
 def test_content_address_corruption_is_detected(tmp_path):
     store = VersionedLocalRawStore(tmp_path)
-    when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    when = datetime(2026, 1, 1, tzinfo=UTC)
     _, uri = store.write("../../source", "../../item", {"v": 1}, when=when)
     path = Path(uri.removeprefix("file://"))
     assert path.is_relative_to(tmp_path)
@@ -187,8 +187,16 @@ def test_config_is_not_shell_and_secrets_are_redacted(tmp_path, monkeypatch):
     assert config.api_key == "$(touch SENTINEL)"
     assert config.api_key not in repr(config)
     assert not (tmp_path / "SENTINEL").exists()
-    assert redact("key: " + config.api_key, config.api_key) == "key: [REDACTED_SECRET]"
-    assert "sk-abcdefghijklmnop" not in redact("sk-abcdefghijklmnop")
+    redactor = Redactor()
+    assert (
+        redactor.redact_text(
+            "key: " + config.api_key,
+            extra_secrets=(config.api_key,),
+            replacement="[REDACTED_SECRET]",
+        )
+        == "key: [REDACTED_SECRET]"
+    )
+    assert "sk-abcdefghijklmnop" not in redactor.redact_text("sk-abcdefghijklmnop")
 
 
 def test_long_conversation_coverage_is_explicit():

@@ -10,6 +10,8 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from norma.retrieval import fuse_channels
+
 from lake import reranking, vector_index
 from lake.db import default_db_path
 from lake.evidence import version_digest
@@ -17,7 +19,6 @@ from lake.lexical_channels import candidate_channels
 from lake.passages import select_excerpt
 from lake.query_analysis import QueryAnalysis, analyze_query, identifier_pattern
 from lake.query_constraints import QueryConstraints, literal_matches, parse_constraints
-from lake.ranking import fuse_rankings
 from lake.search_config import SearchConfig
 
 _QUERY_META = {
@@ -368,8 +369,11 @@ def retrieve(
                     ) > _chunk_coverage(current_chunk, terms):
                         matched_chunks[key] = row
         fusion_started = time.monotonic()
-        fused = fuse_rankings(channel_rankings, rank_constant=config.rank_constant)
-        scores = {key: value["score"] for key, value in fused.items()}
+        fused = {
+            hit.doc_id: hit
+            for hit in fuse_channels(channel_rankings, rrf_k=config.rank_constant)
+        }
+        scores = {key: hit.score for key, hit in fused.items()}
         ordered = sorted(scores, key=lambda k: (-scores[k], k))
         if config.rerank and not config.legacy:
             if analysis.identifiers:
@@ -402,8 +406,12 @@ def retrieve(
                     "item_id": key,
                     "score": scores[key],
                     "channels": {
-                        name: {**value, "raw_score": raw_scores[key][name]}
-                        for name, value in fused[key]["channels"].items()
+                        name: {
+                            "rank": rank,
+                            "rrf": fused[key].channel_contributions[name],
+                            "raw_score": raw_scores[key][name],
+                        }
+                        for name, rank in fused[key].channel_ranks.items()
                     },
                 }
                 for key in ordered
