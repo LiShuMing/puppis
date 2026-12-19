@@ -46,3 +46,4 @@
   - AC-1：`.venv/bin/python scripts/check_architecture.py` → `Architecture OK (46 Python files)`。
   - AC-2 & AC-3：`ruff check lake/reranking.py lake/query.py tests/test_norma_integration.py` → `All checks passed!`；`.venv/bin/python -m pytest -q tests/test_norma_integration.py tests/test_architecture.py tests/test_vector_index.py tests/test_chinese_search.py tests/test_search_and_pack.py tests/test_reranking_events.py tests/test_console.py` → **76 passed in 7.20s**。
 - **未运行范围**：浏览器 Playwright E2E 与真实外部连接器拉取。
+- **P4 增量补充（2026-12-19）**：`lake/raw_objects.py` 与 `lake/raw_store.py` 内的 SHA-256 哈希统一委托至 `norma.blobs.sha256_bytes` / `sha256_text`，保持不可变路径与校验契约字节级不变。

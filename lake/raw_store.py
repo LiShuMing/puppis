@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
+
+from norma.blobs import sha256_bytes, sha256_text
 
 from lake import raw_objects
 from lake.raw_objects import serialize_payload as _serialize_payload
@@ -22,7 +23,7 @@ def default_raw_root() -> Path:
 
 
 def _safe_item_id(item_id: str) -> str:
-    return hashlib.sha256(item_id.encode("utf-8")).hexdigest()
+    return sha256_text(item_id)
 
 
 def _safe_component(value: str) -> str:
@@ -30,14 +31,14 @@ def _safe_component(value: str) -> str:
         ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
         for ch in value
     ):
-        return "~" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return "~" + sha256_text(value)
     return value
 
 
 def _yyyy_mm(when: datetime | None) -> tuple[str, str, datetime]:
-    when = when or datetime.now(timezone.utc)
+    when = when or datetime.now(UTC)
     if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
+        when = when.replace(tzinfo=UTC)
     return f"{when.year:04d}", f"{when.month:02d}", when
 
 
@@ -104,7 +105,7 @@ class LocalRawStore:
     ) -> tuple[str, str]:
         """Atomically publish complete bytes, never replace an existing version."""
         data = _serialize_payload(payload)
-        digest = hashlib.sha256(data).hexdigest()
+        digest = sha256_bytes(data)
         path = self.path_for(connector_id, item_id, when=when, digest=digest)
         if not path.resolve().is_relative_to(self.root):
             raise ValueError("raw object path escapes the selected root")
@@ -261,7 +262,7 @@ class S3RawStore:
         when: datetime | None = None,
     ) -> tuple[str, str]:
         data = _serialize_payload(payload)
-        digest = hashlib.sha256(data).hexdigest()
+        digest = sha256_bytes(data)
         raw_objects.verify_bytes(data, digest)
         key = self._key_for(connector_id, item_id, when=when, kind="raw", digest=digest)
         uri = self._uri_for(key)
@@ -299,7 +300,7 @@ class S3RawStore:
             key,
             data,
             content_type="application/json",
-            user_metadata={"sha256": hashlib.sha256(data).hexdigest()},
+            user_metadata={"sha256": sha256_bytes(data)},
         )
         return self._uri_for(key)
 

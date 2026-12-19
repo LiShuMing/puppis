@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -10,6 +9,8 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from norma.blobs import sha256_bytes, sha256_text
 
 MAX_OBJECT_BYTES = 64 * 1024 * 1024
 
@@ -28,7 +29,7 @@ def serialize_payload(payload: dict[str, Any] | bytes | str) -> bytes:
 def component(value: str) -> str:
     """Encode opaque IDs without path traversal or sanitized-ID collisions."""
     readable = re.sub(r"[^A-Za-z0-9_-]", "_", value)[:100] or "item"
-    return f"{readable}-{hashlib.sha256(value.encode()).hexdigest()[:12]}"
+    return f"{readable}-{sha256_text(value)[:12]}"
 
 
 def year_month(when: datetime | None) -> tuple[str, str]:
@@ -41,7 +42,7 @@ def verify_bytes(data: bytes, digest: str) -> bytes:
     """Reject oversized or corrupt objects, including legacy locations."""
     if len(data) > MAX_OBJECT_BYTES:
         raise ValueError("raw object exceeds size limit")
-    if hashlib.sha256(data).hexdigest() != digest:
+    if sha256_bytes(data) != digest:
         raise ValueError("raw object is corrupt: checksum verification failed")
     return data
 
@@ -54,7 +55,7 @@ def read_verified(path: Path, digest: str) -> bytes:
 
 def publish_immutable(path: Path, data: bytes) -> None:
     """Publish without replacement; racing writers must agree on the bytes."""
-    digest = hashlib.sha256(data).hexdigest()
+    digest = sha256_bytes(data)
     verify_bytes(data, digest)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
