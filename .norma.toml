@@ -1,0 +1,5 @@
+# Declarative Norma standards tracking stamp.
+# Audited automatically by `norma_cli.py audit --target <repo>`.
+schema_version = 1
+norma_version = "0.3.0"
+langs = ["python"]

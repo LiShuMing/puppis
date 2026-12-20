@@ -1,0 +1,38 @@
+# Canonical Ruff baseline aligned with Norma (Python >= 3.12, 100 columns).
+target-version = "py312"
+line-length = 100
+extend-exclude = [".local", ".venv", "build", "dist", "data"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+docstring-code-format = true
+
+[lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "W",
+    "PLW1510",
+    "PLW1641",
+    "S110",
+    "S112",
+]
+ignore = ["E501"]
+
+[lint.per-file-ignores]
+# Historical pre-Norma debt narrowed per directory; new modules enforce the full baseline.
+"analysis/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"application/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"connectors/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"console/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"eval/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"lake/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"scripts/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"serve/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
+"tests/**" = ["E402", "I001", "UP", "B904", "B905", "F401", "F541", "W291", "W293"]
