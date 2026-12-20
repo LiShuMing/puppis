@@ -90,7 +90,6 @@ def upsert_evidence(
     """
     path = Path(db_path) if db_path else default_db_path()
     conn = connect(path)
-    init_db(conn)
     now_s = _now().isoformat()
     upserted = 0
     inserted = 0
@@ -98,6 +97,7 @@ def upsert_evidence(
     unchanged = 0
     by_connector: dict[str, int] = {}
     try:
+        init_db(conn)
         if cursor is not None and (source_id is None or connector_id is None):
             raise ValueError("cursor commit requires explicit source and connector IDs")
         conn.execute("BEGIN IMMEDIATE")
@@ -270,9 +270,9 @@ def reconcile_source_tombstones(
     """
     path = Path(db_path) if db_path else default_db_path()
     conn = connect(path)
-    init_db(conn)
     now_s = _now().isoformat()
     try:
+        init_db(conn)
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT item_id FROM items WHERE source_id = ? AND tombstone = 0",
@@ -322,8 +322,8 @@ def ingest_pull_records(
     existing_by_id: dict[str, dict[str, Any]] = {}
     if skip_unchanged:
         conn = connect(path)
-        init_db(conn)
         try:
+            init_db(conn)
             if source_id:
                 rows = conn.execute(
                     """

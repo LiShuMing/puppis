@@ -25,10 +25,14 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(db_path) if db_path else default_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
-    return configure_sqlite_connection(
-        conn,
-        SQLiteConfig(path=path, wal_mode=False),
-    )
+    try:
+        return configure_sqlite_connection(
+            conn,
+            SQLiteConfig(path=path, wal_mode=False),
+        )
+    except Exception:
+        conn.close()
+        raise
 
 
 def open_backend(

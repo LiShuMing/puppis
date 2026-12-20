@@ -88,3 +88,99 @@ def test_query_token_estimate_and_rerank_dedup_delegate_to_norma():
     }
     kept, dups = reranking.deduplicate(["a", "b"], {"a": row, "b": row})
     assert kept == ["a"] and dups == {"b": "a"}
+
+
+def test_rerank_translates_norma_provider_error_to_value_error(tmp_path):
+    from contextlib import closing
+
+    from lake import reranking
+
+    db_path = tmp_path / "rerank_nan.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE evidence_chunks_v1(chunk_id TEXT, item_id TEXT, version_sha256 TEXT)"
+        )
+        conn.execute("INSERT INTO evidence_chunks_v1 VALUES('c1', 'a', 'v1')")
+        conn.execute("ATTACH DATABASE ':memory:' AS semantic")
+        conn.execute(
+            "CREATE TABLE semantic.vectors(chunk_id TEXT, item_id TEXT, version TEXT, values_blob BLOB)"
+        )
+        conn.execute("INSERT INTO semantic.vectors VALUES('c1', 'a', 'v1', X'00')")
+        conn.create_function("vector_cosine", 1, lambda _blob: float("inf"))
+        with pytest.raises(ValueError, match="non-finite"):
+            reranking.rerank(conn, ["a"], limit=10, threshold=0.5)
+
+        # SQLite coerces NaN UDF results to NULL; GuardedReranker wraps the TypeError in ProviderError.
+        conn.create_function("vector_cosine", 1, lambda _blob: float("nan"))
+        with pytest.raises(ValueError, match="reranker failed"):
+            reranking.rerank(conn, ["a"], limit=10, threshold=0.5)
+
+
+def test_pack_work_skips_truncated_item_missing_cite_header(tmp_path):
+    from connectors.base import PullRecord
+    from lake import query
+    from lake.ingest import ingest_pull_records
+    from lake.raw_store import LocalRawStore
+
+    db_path = tmp_path / "tight_pack.db"
+    store = LocalRawStore(tmp_path / "raw")
+    long_id = "md_" + "a" * 32
+    records = [
+        PullRecord(
+            item_id="short_1",
+            connector_id="local_md",
+            kind="markdown",
+            title="First note",
+            url=None,
+            captured_at="2026-12-19T00:00:00+00:00",
+            text="First note body with enough words to consume most of the small token budget.",
+            raw={"id": "short_1"},
+            provenance={"source": "export", "human_reviewed": False},
+        ),
+        PullRecord(
+            item_id=long_id,
+            connector_id="local_md",
+            kind="markdown",
+            title="Second note with long id",
+            url=None,
+            captured_at="2026-12-18T00:00:00+00:00",
+            text="Second note body that should not leave a dangling partial heading fragment.",
+            raw={"id": long_id},
+            provenance={"source": "export", "human_reviewed": False},
+        ),
+    ]
+    ingest_pull_records(records, raw_store=store, source_id="src_md", db_path=db_path)
+
+    # Sweep tight budgets around the boundary where item 2 would truncate mid-ID.
+    for budget in range(30, 120, 4):
+        packed = query.pack_work(budget_tokens=budget, all_time=True, db_path=str(db_path))
+        assert packed["token_estimate"] <= budget
+        cited_ids = {cite["item_id"] for cite in packed["cites"]}
+        if long_id not in cited_ids:
+            assert "## [md_" not in packed["text"]
+
+
+def test_connect_closes_connection_when_norma_configure_fails(tmp_path, monkeypatch):
+    closed = []
+    real_connect = sqlite3.connect
+
+    class _TrackingConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def close(self) -> None:
+            closed.append(True)
+            self._inner.close()
+
+    monkeypatch.setattr(
+        db.sqlite3, "connect", lambda *args, **kwargs: _TrackingConn(real_connect(*args, **kwargs))
+    )
+
+    def _boom(_conn, _cfg):
+        raise RuntimeError("configure boom")
+
+    monkeypatch.setattr(db, "configure_sqlite_connection", _boom)
+
+    with pytest.raises(RuntimeError, match="configure boom"):
+        db.connect(tmp_path / "fail.db")
+    assert closed == [True]

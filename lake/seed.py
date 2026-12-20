@@ -183,8 +183,8 @@ def seed_fake(db_path: str | Path | None = None, *, force: bool = False) -> dict
     """Insert fake Evidence. Skips if items already exist unless force=True."""
     path = Path(db_path) if db_path else default_db_path()
     conn = connect(path)
-    init_db(conn)
     try:
+        init_db(conn)
         existing = item_count(conn)
         if existing and not force:
             return {"db": str(path), "seeded": 0, "existing": existing, "skipped": True}

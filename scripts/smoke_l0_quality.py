@@ -20,12 +20,12 @@ from unittest.mock import patch
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-from connectors.notion.adapter import NotionConnector, default_fixture_path  # noqa: E402
-from lake.db import connect, init_db  # noqa: E402
-from lake.ingest import IngestError, ingest_pull_records  # noqa: E402
-from lake.query import get, pack, search  # noqa: E402
-from lake.raw_store import LocalRawStore  # noqa: E402
-from lake.seed import seed_fake  # noqa: E402
+from connectors.notion.adapter import NotionConnector, default_fixture_path
+from lake.db import connect, init_db
+from lake.ingest import IngestError, ingest_pull_records
+from lake.query import get, pack, search
+from lake.raw_store import LocalRawStore
+from lake.seed import seed_fake
 
 
 def _count_items(db: Path, *, connector_id: str | None = None) -> int:
@@ -76,7 +76,7 @@ def test_idempotent_fixture(tmp: Path) -> dict:
     connector = NotionConnector(fixture_path=default_fixture_path())
     records = connector.pull()
     assert records, "fixture must yield records"
-    r1 = ingest_pull_records(
+    ingest_pull_records(
         records, raw_store=store, source_id="src_notion", db_path=db, config={"mode": "fixture"}
     )
     n1 = _count_items(db, connector_id="notion")
@@ -135,7 +135,8 @@ def test_error_paths(tmp: Path) -> dict:
 
     # 1) missing NOTION_TOKEN → exit 2 + stderr
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(_ROOT)
+    existing_py = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{_ROOT}{os.pathsep}{existing_py}" if existing_py else str(_ROOT)
     env.pop("NOTION_TOKEN", None)
     env["EVIDPLANE_RAW_ROOT"] = str(tmp / "raw_err_cfg")
     env["EVIDPLANE_DB"] = str(tmp / "err_cfg.db")
@@ -145,6 +146,7 @@ def test_error_paths(tmp: Path) -> dict:
         env=env,
         text=True,
         capture_output=True,
+        check=False,
     )
     assert cp.returncode == 2, f"missing token expected exit 2, got {cp.returncode}: {cp.stderr}"
     assert "NOTION_TOKEN" in cp.stderr
@@ -155,7 +157,8 @@ def test_error_paths(tmp: Path) -> dict:
     bad.write_text("{not json", encoding="utf-8")
     raw_root = tmp / "raw_err_fix"
     env2 = os.environ.copy()
-    env2["PYTHONPATH"] = str(_ROOT)
+    existing_py2 = env2.get("PYTHONPATH")
+    env2["PYTHONPATH"] = f"{_ROOT}{os.pathsep}{existing_py2}" if existing_py2 else str(_ROOT)
     env2["EVIDPLANE_RAW_ROOT"] = str(raw_root)
     env2["EVIDPLANE_DB"] = str(tmp / "err_fix.db")
     cp2 = subprocess.run(
@@ -169,6 +172,7 @@ def test_error_paths(tmp: Path) -> dict:
         env=env2,
         text=True,
         capture_output=True,
+        check=False,
     )
     assert cp2.returncode != 0, "corrupt fixture must fail"
     err_files = list((raw_root / "sources" / "notion" / "errors").rglob("*.json")) if (raw_root / "sources").exists() else []
@@ -236,6 +240,7 @@ def test_search_get_pack_mcp(tmp: Path) -> dict:
 
     # MCP tools in-process
     import asyncio
+
     from serve.mcp_server import server
 
     async def _mcp():

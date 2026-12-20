@@ -23,11 +23,11 @@ def snapshots(db_path: Path, item_ids: list[str]) -> dict[str, dict]:
     if not path.is_file():
         raise ValueError("source database missing")
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
-    conn.row_factory = sqlite3.Row
-    deadline = time.monotonic() + 3
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     result, chars = {}, 0
     try:
+        conn.row_factory = sqlite3.Row
+        deadline = time.monotonic() + 3
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         # A single read transaction keeps all cited versions from the same snapshot.
         conn.execute("BEGIN")
         for key in dict.fromkeys(item_ids):

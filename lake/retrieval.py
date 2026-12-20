@@ -184,58 +184,58 @@ def retrieve(
         result["warnings"].append("no_search_terms")
         return result
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
-    conn.row_factory = sqlite3.Row
-    conn.create_function(
-        "current_evidence_version",
-        6,
-        lambda body, title, url, at, connector, meta: version_digest(
-            body, title, url, at, connector, json.loads(meta)
-        ),
-    )
-    patterns = identifier_pattern(analysis.identifiers)
-    conn.create_function(
-        "identifier_matches", 1, lambda text: int(all(p.search(text) for p in patterns))
-    )
-    conn.create_function(
-        "literal_predicates_match",
-        1,
-        lambda text: int(literal_matches(text, constraints.required_literals)),
-    )
-    deadline = time.monotonic() + 3
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
-    where, params = ["i.tombstone = 0"], []
-    if source:
-        where.append("i.connector_id = ?")
-        params.append(source)
-    if since_days is not None:
-        now = (
-            datetime.fromisoformat(config.reference_time)
-            if config.reference_time
-            else datetime.now(UTC)
-        )
-        cutoff = (now - timedelta(days=since_days)).isoformat()
-        where.append("julianday(i.captured_at) >= julianday(?)")
-        params.append(cutoff)
-    if constraints.captured_from:
-        where.extend(
-            [
-                "julianday(i.captured_at) >= julianday(?)",
-                "julianday(i.captured_at) < julianday(?)",
-            ]
-        )
-        params.extend([constraints.captured_from, constraints.captured_before])
-    if constraints.required_literals:
-        where.append(
-            "literal_predicates_match(substr(coalesce(i.title,''),1,300) || char(10) || substr(i.body,1,200000))"
-        )
-    columns = """i.item_id, i.connector_id, i.kind, substr(i.title,1,300) AS title,
-        substr(i.body,1,200000) AS body, length(i.body) AS source_body_length, coalesce(length(i.title),0) AS source_title_length, i.source_url, i.captured_at,
-        current_evidence_version(i.body,i.title,i.source_url,i.captured_at,i.connector_id,
-            coalesce(d.provenance_json,json_object('source',i.provenance))) AS version_sha256,
-        i.trust_level, i.provenance, d.provenance_json"""
-    join = "LEFT JOIN item_details d ON d.item_id = i.item_id"
-    ranked, channel_rankings, raw_scores, matched_chunks = {}, {}, {}, {}
     try:
+        conn.row_factory = sqlite3.Row
+        conn.create_function(
+            "current_evidence_version",
+            6,
+            lambda body, title, url, at, connector, meta: version_digest(
+                body, title, url, at, connector, json.loads(meta)
+            ),
+        )
+        patterns = identifier_pattern(analysis.identifiers)
+        conn.create_function(
+            "identifier_matches", 1, lambda text: int(all(p.search(text) for p in patterns))
+        )
+        conn.create_function(
+            "literal_predicates_match",
+            1,
+            lambda text: int(literal_matches(text, constraints.required_literals)),
+        )
+        deadline = time.monotonic() + 3
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        where, params = ["i.tombstone = 0"], []
+        if source:
+            where.append("i.connector_id = ?")
+            params.append(source)
+        if since_days is not None:
+            now = (
+                datetime.fromisoformat(config.reference_time)
+                if config.reference_time
+                else datetime.now(UTC)
+            )
+            cutoff = (now - timedelta(days=since_days)).isoformat()
+            where.append("julianday(i.captured_at) >= julianday(?)")
+            params.append(cutoff)
+        if constraints.captured_from:
+            where.extend(
+                [
+                    "julianday(i.captured_at) >= julianday(?)",
+                    "julianday(i.captured_at) < julianday(?)",
+                ]
+            )
+            params.extend([constraints.captured_from, constraints.captured_before])
+        if constraints.required_literals:
+            where.append(
+                "literal_predicates_match(substr(coalesce(i.title,''),1,300) || char(10) || substr(i.body,1,200000))"
+            )
+        columns = """i.item_id, i.connector_id, i.kind, substr(i.title,1,300) AS title,
+            substr(i.body,1,200000) AS body, length(i.body) AS source_body_length, coalesce(length(i.title),0) AS source_title_length, i.source_url, i.captured_at,
+            current_evidence_version(i.body,i.title,i.source_url,i.captured_at,i.connector_id,
+                coalesce(d.provenance_json,json_object('source',i.provenance))) AS version_sha256,
+            i.trust_level, i.provenance, d.provenance_json"""
+        join = "LEFT JOIN item_details d ON d.item_id = i.item_id"
+        ranked, channel_rankings, raw_scores, matched_chunks = {}, {}, {}, {}
         conn.execute("BEGIN")  # One read snapshot across index, source and context.
         try:
             channels, index_state = candidate_channels(
@@ -610,15 +610,15 @@ def read_entry(
     if not path.is_file():
         raise ValueError("evidence database does not exist")
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
-    conn.row_factory = sqlite3.Row
-    conn.create_function(
-        "evidence_version",
-        6,
-        lambda body, title, url, at, connector, meta: version_digest(
-            body, title, url, at, connector, json.loads(meta)
-        ),
-    )
     try:
+        conn.row_factory = sqlite3.Row
+        conn.create_function(
+            "evidence_version",
+            6,
+            lambda body, title, url, at, connector, meta: version_digest(
+                body, title, url, at, connector, json.loads(meta)
+            ),
+        )
         row = conn.execute(
             """SELECT i.item_id, i.connector_id, i.kind, i.title,
             substr(i.body,?,?) AS text, length(i.body) AS text_chars,

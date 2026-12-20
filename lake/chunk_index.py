@@ -170,10 +170,10 @@ def rebuild(
     path = Path(db_path).resolve()
     deadline = time.monotonic() + timeout_seconds
     conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)
-    conn.row_factory = sqlite3.Row
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     count = 0
     try:
+        conn.row_factory = sqlite3.Row
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         conn.execute("BEGIN IMMEDIATE")
         _schema(conn, config)
         for row in conn.execute(

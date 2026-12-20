@@ -29,11 +29,11 @@ sys.path.insert(0, str(ROOT))
 from analysis.artifacts import write_json
 from analysis.config import load_config
 from analysis.validation import check_answer
-
-_REDACTOR = Redactor()
 from connectors.base import PullRecord
 from lake.ingest import ingest_pull_records
 from lake.versioned_raw_store import VersionedLocalRawStore
+
+_REDACTOR = Redactor()
 
 MISSING = "NEBULATAPE_NONEXISTENT_93D52"
 

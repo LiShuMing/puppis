@@ -9,6 +9,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ def main() -> int:
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
     if sys.version_info < (3, 12):  # noqa: UP036 -- this script also diagnoses unsupported interpreters
         raise RuntimeError("Python 3.12+ required")
-    with sqlite3.connect(":memory:") as conn:
+    with closing(sqlite3.connect(":memory:")) as conn:
         conn.execute("CREATE VIRTUAL TABLE fts_probe USING fts5(body)")
     env = dict(
         os.environ,

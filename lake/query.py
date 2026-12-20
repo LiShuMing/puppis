@@ -462,6 +462,8 @@ def pack_work(
                     min_truncated_chars=24,
                 ).pack(pack_candidates, sort_by_score=False)
                 for packed_item in packed.items:
+                    if f"[{packed_item.item_id}]" not in packed_item.text:
+                        continue
                     body_parts.append(packed_item.text)
                     row_meta, cite = meta_by_id[packed_item.item_id]
                     selected.append(row_meta)

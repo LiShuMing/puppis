@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -130,8 +131,8 @@ def backup(output):
     destination.mkdir(parents=True, exist_ok=False)
     try:
         with (
-            sqlite3.connect(f"file:{state['db']}?mode=ro", uri=True) as source,
-            sqlite3.connect(destination / "evidplane.db") as target,
+            closing(sqlite3.connect(f"file:{state['db']}?mode=ro", uri=True)) as source,
+            closing(sqlite3.connect(destination / "evidplane.db")) as target,
         ):
             source.backup(target)
         # Snapshot DB first, then immutable raw versions referenced by it.
@@ -163,8 +164,8 @@ def backup(output):
 
 
 def verify_snapshot(directory: Path, original_root: Path):
-    with sqlite3.connect(
-        f"file:{directory / 'evidplane.db'}?mode=ro", uri=True
+    with closing(
+        sqlite3.connect(f"file:{directory / 'evidplane.db'}?mode=ro", uri=True)
     ) as conn:
         if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("备份数据库完整性检查失败")
@@ -196,7 +197,10 @@ def restore(backup_path, output):
         raise ValueError("恢复目标必须是尚不存在的目录，不覆盖当前数据")
     shutil.copytree(source, destination)
     try:
-        with sqlite3.connect(destination / "evidplane.db") as conn:
+        with (
+            closing(sqlite3.connect(destination / "evidplane.db")) as conn,
+            conn,
+        ):
             rows = conn.execute("SELECT raw_id, uri FROM raw_objects").fetchall()
             for raw_id, uri in rows:
                 relative = Path(unquote(urlparse(uri).path)).relative_to(old_root)

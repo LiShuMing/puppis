@@ -88,20 +88,20 @@ def search_reviewed(
     if not terms:
         return []
     conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-    conn.row_factory = sqlite3.Row
-    patterns = identifier_pattern(identifiers)
-    conn.create_function(
-        "query_constraints",
-        1,
-        lambda text: int(
-            all(p.search(text) for p in patterns)
-            and (phrase is None or phrase in text)
-            and literal_matches(text, required_literals)
-        ),
-    )
-    deadline = time.monotonic() + 3
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     try:
+        conn.row_factory = sqlite3.Row
+        patterns = identifier_pattern(identifiers)
+        conn.create_function(
+            "query_constraints",
+            1,
+            lambda text: int(
+                all(p.search(text) for p in patterns)
+                and (phrase is None or phrase in text)
+                and literal_matches(text, required_literals)
+            ),
+        )
+        deadline = time.monotonic() + 3
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         # Search only statements, never verdict notes or evidence JSON keys.
         hits = " + ".join(
             "(instr(lower(json_extract(finding_json,'$.statement')),?)>0)"

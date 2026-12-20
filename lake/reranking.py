@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Sequence
 
 from norma.blobs import sha256_bytes
+from norma.core import NormaError
 from norma.retrieval import GuardedReranker, RerankCandidate
 
 
@@ -58,12 +59,15 @@ def rerank(
     candidates = [
         RerankCandidate(doc_id=key, text="", base_score=-2.0) for key in pool
     ]
-    outcome = GuardedReranker(
-        _PrecomputedScoreReranker(scores),
-        max_pool_size=len(pool),
-        preserve_pool=True,
-        fallback_on_error=False,
-    ).rerank("", candidates, limit=len(pool))
+    try:
+        outcome = GuardedReranker(
+            _PrecomputedScoreReranker(scores),
+            max_pool_size=len(pool),
+            preserve_pool=True,
+            fallback_on_error=False,
+        ).rerank("", candidates, limit=len(pool))
+    except NormaError as exc:
+        raise ValueError(str(exc)) from exc
 
     positions = {key: n for n, key in enumerate(pool)}
     ranked = [item.doc_id for item in outcome.results]

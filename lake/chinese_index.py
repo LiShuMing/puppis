@@ -72,8 +72,8 @@ def rebuild(db_path: str | Path, *, timeout_seconds: float = 120) -> dict:
     before = path.stat().st_size
     deadline = started + timeout_seconds
     conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     try:
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DROP TABLE IF EXISTS items_cjk_v1")
         conn.execute("CREATE VIRTUAL TABLE items_cjk_v1 USING fts5(title,body)")
